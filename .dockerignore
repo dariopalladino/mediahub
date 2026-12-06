@@ -1,0 +1,30 @@
+.venv/
+.venv*/
+.git/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+.coverage
+htmlcov/
+coverage.xml
+
+tests/
+
+# The web build stage installs its own deps; don't ship the host's node_modules.
+web/node_modules/
+
+# Never bake the index or per-host config into the image — mounted at runtime.
+*.db
+*.db-shm
+*.db-wal
+config.yaml
+backup_state.json
+vault/
+logs/
+*.log
+
+.env
+Dockerfile
+docker-compose*.yml

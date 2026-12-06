@@ -66,11 +66,6 @@ class MOCConfig:
 
 
 @dataclass
-class GraphConfig:
-    path: str = "./mediahub_graph.db"
-
-
-@dataclass
 class BackupConfig:
     """Independent backup module. Disabled unless explicitly enabled."""
 
@@ -102,7 +97,6 @@ class Config:
     database: DatabaseConfig = field(default_factory=DatabaseConfig)
     moc: MOCConfig = field(default_factory=MOCConfig)
     backup: BackupConfig = field(default_factory=BackupConfig)
-    graph: GraphConfig = field(default_factory=GraphConfig)
     sidecars: SidecarsConfig = field(default_factory=SidecarsConfig)
 
     @property
@@ -112,10 +106,6 @@ class Config:
     @property
     def moc_output_path(self) -> Path:
         return Path(self.moc.output_dir)
-
-    @property
-    def graph_db_path(self) -> Path:
-        return Path(self.graph.path)
 
     @property
     def sidecars_output_path(self) -> Path:
@@ -192,7 +182,6 @@ def load_config(config_path: Path) -> Config:
     db_raw = raw.get("database", {}) or {}
     moc_raw = raw.get("moc", {}) or {}
     backup_raw = raw.get("backup", {}) or {}
-    graph_raw = raw.get("graph", {}) or {}
     sidecars_raw = raw.get("sidecars", {}) or {}
 
     cfg = Config(
@@ -219,7 +208,6 @@ def load_config(config_path: Path) -> Config:
             exclude=backup_raw.get("exclude", []),
             state_file=backup_raw.get("state_file", "./backup_state.json"),
         ),
-        graph=GraphConfig(path=graph_raw.get("path", "./mediahub_graph.db")),
         sidecars=SidecarsConfig(
             enabled=sidecars_raw.get("enabled", False),
             output_dir=sidecars_raw.get("output_dir", ""),

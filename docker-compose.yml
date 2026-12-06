@@ -1,0 +1,42 @@
+services:
+  mediahub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mediahub:latest
+    container_name: mediahub
+    restart: unless-stopped
+    ports:
+      # Dashboard + API on one port. Override the host port with MEDIAHUB_PORT.
+      - "${MEDIAHUB_PORT:-8000}:8000"
+    environment:
+      # --- Index (SQLite) -------------------------------------------------
+      # Lives on the host, not in the image. The directory is mounted (not just
+      # the file) so SQLite's WAL sidecars (-wal/-shm) next to it are reachable.
+      MEDIACTL_DB_PATH: /data/mediahub.db
+
+      # --- Web operations (scan / dedupe) ---------------------------------
+      # Bearer token required to start jobs from the dashboard. Leave unset to
+      # disable web-triggered operations entirely (the read-only dashboard still
+      # works; the Operations page will show jobs as disabled). Set it to a long
+      # random string, e.g. `openssl rand -hex 32`.
+      MEDIAHUB_API_TOKEN: "${MEDIAHUB_API_TOKEN:-}"
+
+      # --- Scan source (pick ONE) -----------------------------------------
+      # SMB NAS: set host + share; credentials via MEDIACTL_SMB_USER/PASS.
+      #   The container must be able to reach the NAS over the network (SMB port 445).
+      MEDIAHUB_SMB_HOST: "${MEDIAHUB_SMB_HOST:-}"
+      MEDIAHUB_SMB_SHARE: "${MEDIAHUB_SMB_SHARE:-}"
+      MEDIACTL_SMB_USER: "${MEDIACTL_SMB_USER:-}"
+      MEDIACTL_SMB_PASS: "${MEDIACTL_SMB_PASS:-}"
+
+      # Local media dir (mounted below): used when no SMB host is set.
+      MEDIAHUB_LOCAL_PATH: "${MEDIAHUB_LOCAL_PATH:-}"
+
+    volumes:
+      # The index, read/write. Set MEDIAHUB_DB_DIR in .env (see .env.example).
+      - ${MEDIAHUB_DB_DIR:-./data}:/data
+
+      # Optional: mount a local media library to scan when not using SMB.
+      # Uncomment this line AND set MEDIAHUB_LOCAL_PATH=/media above:
+      #   - ${MEDIAHUB_MEDIA_DIR:-./media}:/media:ro

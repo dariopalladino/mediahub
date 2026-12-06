@@ -8,9 +8,11 @@ CLI to build your Media Server database, find any file with semantic searches, g
 - Indexes all files into a local SQLite database
 - Detects duplicate files by content hash (SHA256) — independent of filename
 - Extracts metadata: EXIF (images), ffprobe (video), mutagen (audio), PyMuPDF/python-docx (documents)
-- Generates Obsidian-compatible Maps of Content (MOCs)
-- Builds a SQLite property graph and Artifact-sidecar Markdown files for agentic
-  coding/knowledge-graph tools to query
+- Generates Obsidian-compatible Maps of Content (MOCs) and Artifact-sidecar
+  Markdown files for knowledge-graph tools (e.g. Graphify)
+- Ships an MCP server (`mediahub-mcp`) exposing the index as read-only tools —
+  file lookup, directory listing, duplicates, stats — for agentic coding
+  harnesses like Claude Code to query during a conversation
 - Fully incremental — skips unchanged files on rescan
 - Read-only by default — no file is ever modified or deleted
 
@@ -153,35 +155,74 @@ mediactl find "invoice"
 mediactl find "vacation" --limit 20
 ```
 
-### Build the graph DB (for agentic tools)
+### MCP server (for agentic coding harnesses)
 
-Builds/updates a SQLite property graph (`graph.path` in config, default
-`./mediahub_graph.db`) of files, directories, tags, media types, and duplicate
-groups — meant to be queried by agentic coding harnesses (Claude Code, Codex,
-GitHub Copilot, etc.) to answer questions about the media library.
+`mediahub-mcp` exposes the index as read-only MCP tools, so Claude Code (or any
+other MCP client) can look up files during a conversation — "where is that
+vacation photo", "does this file have duplicates", "what's in this folder" —
+without you switching to a terminal. It queries `mediahub.db` directly through
+a dedicated read-only SQLite connection (`mode=ro`), enforced by SQLite itself,
+so it can never write to the index — safe to run alongside a live `scan`.
+
+Tools: `mediahub_find_files`, `mediahub_get_file`, `mediahub_list_directory`,
+`mediahub_find_duplicates`, `mediahub_stats`.
 
 ```bash
-# Full build from the already-indexed mediactl DB (hashes/tags/dup groups included)
-mediactl build-graph
+# Point it at a config.yaml (reads database.path from it)
+mediahub-mcp --config /path/to/config.yaml
 
-# Full build by walking the root directory fresh, independent of the index DB
-mediactl build-graph --source scan
-
-# Incrementally sync an existing graph DB against its source; drift found
-# between the graph and the source ("incongruences") is flagged and written
-# to graph_reports/graph_<source>_update_<timestamp>.json next to the graph DB
-mediactl build-graph --update
-mediactl build-graph --source scan --update
-
-# Wipe and fully rebuild an existing graph DB
-mediactl build-graph --force
-
-# Scanner-style options apply to --source scan
-mediactl build-graph --source scan --workers 4 --exclude "*.tmp" --max-depth 3
-
-# Preview without writing
-mediactl build-graph --update --dry-run
+# Or point it directly at the index
+mediahub-mcp --db-path /path/to/mediahub.db
 ```
+
+Register it with Claude Code as a local (stdio) MCP server, e.g. in
+`.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "mediahub": {
+      "command": "/path/to/app/.venv/bin/mediahub-mcp",
+      "args": ["--db-path", "/path/to/mediahub.db"]
+    }
+  }
+}
+```
+
+#### Running it as a docker container
+
+stdio only makes sense for a client that spawns the process itself. The
+docker image instead runs `mediahub-mcp --transport streamable-http`, a
+long-lived HTTP server, so the container can stay running as a standing
+service that any MCP client connects to over the network.
+
+`mediahub.db` is never baked into the image — it's bind-mounted from the
+host at container start, via `MEDIAHUB_DB_DIR` in `.env`:
+
+```bash
+cp .env.example .env
+# edit .env: set MEDIAHUB_DB_DIR to the host directory containing mediahub.db
+
+docker compose up -d --build
+```
+
+The server is then reachable at `http://localhost:8000/mcp` (port from
+`MEDIAHUB_MCP_PORT` in `.env`, default 8000). Register it as an HTTP MCP
+server in `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "mediahub": {
+      "url": "http://localhost:8000/mcp"
+    }
+  }
+}
+```
+
+The container only ever opens `mediahub.db` read-only (`mode=ro`), so it's
+safe to run alongside a `mediactl scan`/`dedupe` on the host writing to the
+same file — same guarantee as the stdio server, just reachable over HTTP.
 
 ## Development
 
@@ -216,13 +257,11 @@ app/
 │   ├── dedupe.py           # Duplicate detection + canonical selection
 │   ├── moc.py              # Obsidian MOC generator
 │   ├── sidecars.py         # Artifact-sidecar generator (Graphify/knowledge-graph input)
+│   ├── query.py            # Read-only index query helpers (shared by CLI + MCP server)
+│   ├── mcp_server.py       # `mediahub-mcp` MCP server
 │   ├── db/
 │   │   ├── models.py       # SQLModel table definitions
-│   │   └── session.py      # SQLite engine + session factory
-│   ├── graphdb/
-│   │   ├── models.py       # GraphNode/GraphEdge/GraphRun (isolated SQLModel metadata)
-│   │   ├── session.py      # Graph SQLite engine + session factory
-│   │   └── builder.py      # Build/update from sqlite or scan + incongruence reporting
+│   │   └── session.py      # SQLite engine + session factory (+ read-only variant)
 │   ├── scanner/
 │   │   ├── base.py         # Abstract BaseScanner
 │   │   ├── local.py        # Local filesystem scanner
@@ -238,20 +277,19 @@ app/
     ├── test_fingerprint.py
     ├── test_dedupe.py
     ├── test_moc.py
-    ├── test_graphdb.py
-    └── test_sidecars.py
+    ├── test_sidecars.py
+    └── test_query.py
 ```
 
 ## Database
 
 SQLite at `./mediahub.db` (configurable). Schema: `files`, `scans`, `tags`, `file_tags`.
+`files.extra_metadata` holds the full JSON metadata plugin output (EXIF,
+dimensions, duration, ID3 tags, page count, ...) beyond the normalized columns.
 
-The SQLite index is the source of truth. Markdown MOCs are generated artifacts.
-
-A separate SQLite graph DB (`./mediahub_graph.db`, configurable via `graph.path`)
-mirrors the index as a property graph — `graph_nodes` (file/directory/tag/media_type/
-duplicate_group) and `graph_edges` (CONTAINS/HAS_TAG/HAS_TYPE/DUPLICATE_OF/MEMBER_OF)
-— for agentic coding tools to query directly. See `mediactl build-graph`.
+The SQLite index is the single source of truth for the whole tool — MOCs,
+sidecars, and the MCP server are all generated/queried from it directly, not
+from a separate derived database.
 
 ## Plugin Architecture
 

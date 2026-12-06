@@ -2,14 +2,17 @@
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "mediactl/__init__.py"
+
 [project]
 name = "mediactl"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Local-first media indexing, deduplication, and MOC generation CLI"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
-authors = [{ name = "MediaHub", email = "dario.palladino@gmail.com" }]
+authors = [{ name = "MediaHub", email = "dariopad@proton.me" }]
 
 dependencies = [
     "typer[all]>=0.12",
@@ -22,6 +25,9 @@ dependencies = [
     "pymupdf>=1.24",
     "python-docx>=1.1",
     "smbprotocol>=1.13",
+    "mcp>=2.0.0",
+    "fastapi>=0.125",
+    "uvicorn[standard]>=0.30",
 ]
 
 [project.optional-dependencies]
@@ -36,6 +42,7 @@ dev = [
 
 [project.scripts]
 mediactl = "mediactl.cli:main"
+mediahub-mcp = "mediactl.mcp_server:main"
 
 [dependency-groups]
 dev = [

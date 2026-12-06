@@ -40,6 +40,9 @@ backup_state.json
 
 # Config with secrets
 config.yaml
+.env
+web/dist/
+web/node_modules/
 
 # macOS
 .DS_Store
