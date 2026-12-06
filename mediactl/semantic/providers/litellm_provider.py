@@ -1,0 +1,145 @@
+"""
+    Local-first media indexing and deduplication CLI.
+    Copyright (C) 2026  Dario Palladino
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+litellm-backed implementation of the provider-agnostic AI interfaces.
+One code path for Ollama and any OpenAI-compatible endpoint (vLLM, LM Studio,
+llama.cpp server): model ids are passed as "openai/<model>" with api_base set
+to the endpoint's OpenAI-compatible API (Ollama: <base_url>/v1).
+
+All litellm calls are module-level references (litellm.completion, ...) so
+tests can monkeypatch them; no client objects to inject.
+"""
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+
+import litellm
+
+from mediactl.semantic.providers.base import (
+    EmbeddingModel,
+    LanguageModel,
+    ProviderError,
+    TranscriptionModel,
+    VisionModel,
+)
+
+
+def _sniff_image_mime(image_bytes: bytes) -> str:
+    """Best-effort MIME type from magic bytes; used only for the data URL."""
+    if image_bytes.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if image_bytes.startswith(b"GIF8"):
+        return "image/gif"
+    if image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
+
+
+class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionModel):
+    """Implements all four model ABCs on litellm against one base_url."""
+
+    def __init__(
+        self,
+        llm_model: str,
+        embedding_model: str,
+        base_url: str = "http://localhost:11434",
+        vision_model: str | None = None,
+        transcription_model: str | None = None,
+        dimension: int = 384,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        # Ollama's OpenAI-compatible API lives at <base_url>/v1; other
+        # OpenAI-compatible servers accept the same path.
+        self.api_base = f"{self.base_url}/v1"
+        self.llm_model = llm_model
+        self.vision_model = vision_model
+        self.embedding_model = embedding_model
+        self.transcription_model = transcription_model
+        # ABC attributes
+        self.name = llm_model
+        self.dimension = dimension
+
+    def complete(self, system: str, user: str) -> str:
+        try:
+            resp = litellm.completion(
+                model=f"openai/{self.llm_model}",
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                api_base=self.api_base,
+            )
+        except Exception as exc:  # noqa: BLE001 - wrap any backend failure
+            raise ProviderError(f"LLM completion failed: {exc}") from exc
+        return resp.choices[0].message.content or ""
+
+    def describe(self, image_bytes: bytes) -> str:
+        if not self.vision_model:
+            raise ProviderError("No vision model configured (semantic.vision_model is empty).")
+        data_url = f"data:{_sniff_image_mime(image_bytes)};base64,{base64.b64encode(image_bytes).decode('ascii')}"
+        try:
+            resp = litellm.completion(
+                model=f"openai/{self.vision_model}",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Describe this image in detail."},
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                        ],
+                    }
+                ],
+                api_base=self.api_base,
+            )
+        except Exception as exc:  # noqa: BLE001 - wrap any backend failure
+            raise ProviderError(f"Vision description failed: {exc}") from exc
+        return resp.choices[0].message.content or ""
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        try:
+            resp = litellm.embedding(
+                model=f"openai/{self.embedding_model}",
+                input=texts,
+                api_base=self.api_base,
+            )
+        except Exception as exc:  # noqa: BLE001 - wrap any backend failure
+            raise ProviderError(f"Embedding failed: {exc}") from exc
+        vectors = [item.embedding for item in resp.data]
+        if len(vectors) != len(texts):
+            raise ProviderError(
+                f"Embedding backend returned {len(vectors)} vectors for {len(texts)} texts."
+            )
+        return vectors
+
+    def transcribe(self, audio_path: Path) -> str:
+        if not self.transcription_model:
+            raise ProviderError("No transcription model configured (semantic.transcription_model is empty).")
+        try:
+            with audio_path.open("rb") as f:
+                resp = litellm.transcription(
+                    model=f"openai/{self.transcription_model}",
+                    file=f,
+                    api_base=self.api_base,
+                )
+        except Exception as exc:  # noqa: BLE001 - wrap any backend failure
+            raise ProviderError(f"Transcription failed: {exc}") from exc
+        if isinstance(resp, dict):
+            return resp.get("text", "") or ""
+        return getattr(resp, "text", "") or ""
