@@ -89,6 +89,34 @@ def test_provider_error_on_backend_failure(monkeypatch):
         providers.llm.complete("system prompt", "user prompt")
 
 
+def test_complete_empty_choices_raises_provider_error(monkeypatch):
+    """A 200 response with an empty choices array (safety refusal / proxy
+    soft-failure) must raise ProviderError, not a raw IndexError."""
+    import litellm
+
+    def fake_completion(**kwargs):
+        return types.SimpleNamespace(choices=[])
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    providers = build_providers(_make_cfg())
+    with pytest.raises(ProviderError):
+        providers.llm.complete("system prompt", "user prompt")
+
+
+def test_embed_missing_data_raises_provider_error(monkeypatch):
+    """A 200 response missing .data/.embedding must raise ProviderError, not
+    a raw AttributeError."""
+    import litellm
+
+    def fake_embedding(**kwargs):
+        return types.SimpleNamespace()  # no .data attribute at all
+
+    monkeypatch.setattr(litellm, "embedding", fake_embedding)
+    providers = build_providers(_make_cfg())
+    with pytest.raises(ProviderError):
+        providers.embedding.embed(["a", "b"])
+
+
 def test_remote_requires_authorization():
     with pytest.raises(ConfigError):
         build_providers(_make_cfg(base_url="https://api.example.com", remote_authorized=False))

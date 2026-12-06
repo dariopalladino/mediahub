@@ -86,9 +86,12 @@ class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionM
                 ],
                 api_base=self.api_base,
             )
+            # Parse inside the try: a 200 response with an empty/malformed
+            # container (e.g. safety refusal) must surface as ProviderError,
+            # not a raw IndexError/AttributeError.
+            return resp.choices[0].message.content or ""
         except Exception as exc:  # noqa: BLE001 - wrap any backend failure
             raise ProviderError(f"LLM completion failed: {exc}") from exc
-        return resp.choices[0].message.content or ""
 
     def describe(self, image_bytes: bytes) -> str:
         if not self.vision_model:
@@ -108,9 +111,12 @@ class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionM
                 ],
                 api_base=self.api_base,
             )
+            # Parse inside the try: a 200 response with an empty/malformed
+            # container (e.g. safety refusal) must surface as ProviderError,
+            # not a raw IndexError/AttributeError.
+            return resp.choices[0].message.content or ""
         except Exception as exc:  # noqa: BLE001 - wrap any backend failure
             raise ProviderError(f"Vision description failed: {exc}") from exc
-        return resp.choices[0].message.content or ""
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         try:
@@ -119,9 +125,12 @@ class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionM
                 input=texts,
                 api_base=self.api_base,
             )
+            # Parse inside the try: a 200 response with missing/malformed
+            # .data/.embedding must surface as ProviderError, not a raw
+            # AttributeError.
+            vectors = [item.embedding for item in resp.data]
         except Exception as exc:  # noqa: BLE001 - wrap any backend failure
             raise ProviderError(f"Embedding failed: {exc}") from exc
-        vectors = [item.embedding for item in resp.data]
         if len(vectors) != len(texts):
             raise ProviderError(
                 f"Embedding backend returned {len(vectors)} vectors for {len(texts)} texts."
