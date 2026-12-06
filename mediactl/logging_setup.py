@@ -55,6 +55,14 @@ def setup_logging(log_level: str = "INFO", log_file: Path | None = None) -> None
 
     logging.basicConfig(level=level, handlers=handlers, format="%(message)s")
 
+    # smbprotocol/smbclient log a line per SMB2 request/response at INFO level —
+    # one per 64 KB-to-1 MB chunk during a hash/transfer, which floods the
+    # console on any large file. Keep it quiet unless DEBUG was explicitly
+    # requested (e.g. to troubleshoot the SMB connection itself).
+    if level > logging.DEBUG:
+        for noisy_logger in ("smbprotocol", "smbclient"):
+            logging.getLogger(noisy_logger).setLevel(logging.WARNING)
+
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,

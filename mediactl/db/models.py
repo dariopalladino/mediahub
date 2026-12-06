@@ -23,6 +23,12 @@ from __future__ import annotations
 
 from sqlmodel import Field, SQLModel
 
+# File.path_type values. Set by the scanner at index time from FileEntry.is_local
+# so any later reader (dedupe, backup, ...) knows which I/O path a row needs
+# without re-deriving it from smb_uri / path shape.
+PATH_TYPE_LOCAL = "local"
+PATH_TYPE_REMOTE = "remote"
+
 
 class File(SQLModel, table=True):
     """Indexed media file record."""
@@ -32,11 +38,20 @@ class File(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     path: str = Field(unique=True, index=True, nullable=False)
     smb_uri: str | None = Field(default=None)
+    # 'local' or 'remote' (PATH_TYPE_LOCAL / PATH_TYPE_REMOTE). Existing rows
+    # from before this column existed are backfilled by the init_db migration
+    # from smb_uri; see db/session.py::_migrate_missing_columns.
+    path_type: str = Field(default=PATH_TYPE_LOCAL, index=True, nullable=False)
     filename: str = Field(nullable=False)
     extension: str | None = Field(default=None, index=True)
-    size_bytes: int | None = Field(default=None)
+    size_bytes: int | None = Field(default=None, index=True)
     created_at: str | None = Field(default=None)
     modified_at: str | None = Field(default=None)
+    # Stage-2 fingerprint: MD5 of the first PARTIAL_HASH_BYTES only. Recorded
+    # for every file at scan time. md5/sha256 below cover the *whole* file and
+    # are filled in lazily by `dedupe`, only for files that survive the
+    # (size -> partial_md5) funnel.
+    partial_md5: str | None = Field(default=None, index=True)
     md5: str | None = Field(default=None, index=True)
     sha256: str | None = Field(default=None, index=True)
     mime_type: str | None = Field(default=None, index=True)
@@ -46,6 +61,9 @@ class File(SQLModel, table=True):
     last_seen_at: str = Field(nullable=False)
     indexed_at: str = Field(nullable=False)
     scan_status: str = Field(default="pending")
+    # JSON-encoded full metadata plugin output (EXIF, dimensions, duration, ID3
+    # tags, page count, etc.) — everything beyond mime_type. See MetadataPlugin.process().
+    extra_metadata: str | None = Field(default=None)
 
 
 class Scan(SQLModel, table=True):

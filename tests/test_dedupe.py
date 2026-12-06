@@ -18,14 +18,17 @@
 Tests for duplicate detection logic."""
 from __future__ import annotations
 
+import io
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from sqlmodel import select
 
+from mediactl import dedupe as dedupe_module
 from mediactl.db.models import File
 from mediactl.db.session import get_session, init_db
-from mediactl.dedupe import _select_canonical, run_dedupe
+from mediactl.dedupe import run_dedupe, select_canonical
 
 
 def _make_file(
@@ -112,23 +115,63 @@ def test_run_dedupe_dry_run_no_changes(db_with_duplicates: Path) -> None:
         assert f.is_duplicate == 0
 
 
+def test_run_dedupe_reads_remote_files_via_smbclient(tmp_path: Path) -> None:
+    """path_type == 'remote' rows are opened through smbclient — with a
+    session registered for their host first — instead of a local Path.open(),
+    which is the bug this column exists to fix."""
+    db = tmp_path / "remote.db"
+    init_db(db)
+
+    content = b"identical remote content"
+    common = {
+        "path_type": "remote",
+        "extension": "jpg",
+        "size_bytes": len(content),
+        "first_seen_at": "2020-01-01T00:00:00+00:00",
+        "last_seen_at": "2020-01-01T00:00:00+00:00",
+        "indexed_at": "2020-01-01T00:00:00+00:00",
+        "scan_status": "indexed",
+    }
+    f1 = File(path="smb://nas/share/a.jpg", smb_uri="smb://nas/share/a.jpg", filename="a.jpg", **common)
+    f2 = File(path="smb://nas/share/b.jpg", smb_uri="smb://nas/share/b.jpg", filename="b.jpg", **common)
+
+    with get_session() as session:
+        session.add(f1)
+        session.add(f2)
+        session.commit()
+
+    dedupe_module._smb_registered_hosts.clear()
+
+    with (
+        patch("smbclient.register_session") as mock_register,
+        patch("smbclient.open_file", side_effect=lambda *a, **kw: io.BytesIO(content)) as mock_open,
+    ):
+        with get_session() as session:
+            groups = run_dedupe(session, dry_run=False, smb_username="u", smb_password="p")
+
+    assert len(groups) == 1
+    assert all(len(ids) == 2 for ids in groups.values())
+    mock_register.assert_called_once_with("nas", username="u", password="p")
+    assert mock_open.call_count >= 2
+
+
 def test_select_canonical_prefers_oldest(tmp_path: Path) -> None:
-    """_select_canonical picks oldest creation date."""
+    """select_canonical picks oldest creation date."""
     old = _make_file("/old/file.jpg", "sha", created_at="2018-01-01T00:00:00+00:00")
     new = _make_file("/new/file.jpg", "sha", created_at="2022-01-01T00:00:00+00:00")
     old.id = 1
     new.id = 2
 
-    result = _select_canonical([old, new])
+    result = select_canonical([old, new])
     assert result is old
 
 
 def test_select_canonical_prefers_shorter_path(tmp_path: Path) -> None:
-    """_select_canonical picks shorter path when dates equal."""
+    """select_canonical picks shorter path when dates equal."""
     f1 = _make_file("/a/b/c/d/file.jpg", "sha", created_at="2020-01-01T00:00:00+00:00")
     f2 = _make_file("/a/file.jpg", "sha", created_at="2020-01-01T00:00:00+00:00")
     f1.id = 1
     f2.id = 2
 
-    result = _select_canonical([f1, f2])
+    result = select_canonical([f1, f2])
     assert result is f2

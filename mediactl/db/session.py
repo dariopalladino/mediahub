@@ -32,7 +32,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import structlog
-from sqlalchemy import event
+from sqlalchemy import event, inspect, text
 from sqlmodel import Session, SQLModel, create_engine
 
 log = structlog.get_logger()
@@ -47,10 +47,46 @@ def get_engine():
     return _engine
 
 
-def init_db(db_path: Path) -> None:
-    """Initialise SQLite engine and create all tables.
+def _migrate_missing_columns(engine) -> None:
+    """Add columns declared on SQLModel tables but missing from an existing
+    on-disk schema. create_all() only creates missing tables — it never alters
+    an existing table — so a column added to a model after the DB file already
+    exists needs this to reach it.
+    """
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
 
-    Safe to call multiple times; schema created only if absent.
+    with engine.begin() as conn:
+        for table in SQLModel.metadata.sorted_tables:
+            if table.name not in existing_tables:
+                continue
+            existing_columns = {col["name"] for col in inspector.get_columns(table.name)}
+            for column in table.columns:
+                if column.name in existing_columns:
+                    continue
+                col_type = column.type.compile(dialect=engine.dialect)
+                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {col_type}'))
+                log.info("database.migrated_column", table=table.name, column=column.name)
+
+                if table.name == "files" and column.name == "path_type":
+                    # Backfill from smb_uri instead of leaving the new column
+                    # NULL, so rows indexed before this column existed are
+                    # immediately usable by readers that branch on path_type.
+                    conn.execute(
+                        text(
+                            "UPDATE files SET path_type = "
+                            "CASE WHEN smb_uri IS NOT NULL THEN 'remote' ELSE 'local' END "
+                            "WHERE path_type IS NULL"
+                        )
+                    )
+                    log.info("database.backfilled_column", table=table.name, column=column.name)
+
+
+def init_db(db_path: Path) -> None:
+    """Initialise SQLite engine, create missing tables, and add missing columns
+    to existing tables.
+
+    Safe to call multiple times; schema created/migrated only if absent.
     """
     global _engine  # noqa: PLW0603
 
@@ -69,11 +105,43 @@ def init_db(db_path: Path) -> None:
     from mediactl.db import models  # noqa: F401
 
     SQLModel.metadata.create_all(_engine)
+    _migrate_missing_columns(_engine)
     log.info("database.initialised", path=str(db_path))
 
 
 @contextmanager
 def get_session() -> Generator[Session, None, None]:
     """Context manager yielding a SQLModel Session."""
-    with Session(get_engine()) as session:
+    # autoflush=False: the scan loop issues a SELECT per file while a row from
+    # the previous iteration is still pending, and autoflush would turn each of
+    # those lookups into a write round trip — defeating the commit batching.
+    # Every query in this codebase reads rows it did not itself just add, so
+    # nothing depends on pending state being visible.
+    with Session(get_engine(), autoflush=False) as session:
         yield session
+
+
+def readonly_engine(db_path: Path):
+    """Create a dedicated read-only engine for db_path, independent of the
+    module-global read-write engine used by init_db()/get_session().
+
+    For tools (e.g. the MCP server) that must never risk mutating the index —
+    SQLite enforces the read-only constraint itself, not just this wrapper.
+    Safe to use concurrently with a live WAL-mode writer (e.g. an in-progress
+    `scan`): readers see committed writes without blocking or being blocked.
+    """
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database not found: {db_path}")
+    url = f"sqlite:///file:{db_path}?mode=ro&uri=true"
+    return create_engine(url, echo=False, connect_args={"check_same_thread": False})
+
+
+@contextmanager
+def get_readonly_session(db_path: Path) -> Generator[Session, None, None]:
+    """Context manager yielding a read-only SQLModel Session for db_path."""
+    engine = readonly_engine(db_path)
+    try:
+        with Session(engine) as session:
+            yield session
+    finally:
+        engine.dispose()

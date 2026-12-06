@@ -1,0 +1,46 @@
+# Container config for the mediactl CLI run inside the Docker image.
+#
+# Copy this to your host data directory AS config.yaml, e.g.:
+#   cp config.container.example <MEDIAHUB_DB_DIR>/config.yaml
+# (MEDIAHUB_DB_DIR is the host folder mounted at /data — see .env)
+#
+# The container's working directory is /data, so `docker exec mediahub mediactl <cmd>`
+# finds this file by default. All paths below are ABSOLUTE container paths (/data/...),
+# so they resolve correctly regardless of CWD.
+
+smb:
+  host: nas.family.lan       # SMB hostname (leave empty to use local.path instead)
+  share: NASDrive            # Share name
+  username: "python"         # SMB username; password comes from the MEDIACTL_SMB_PASS
+                             # env var (set in .env) — do NOT put it here.
+
+local:
+  path: ""                   # Local media dir inside the container (e.g. /media); unused when smb.host is set
+
+scanner:
+  workers: 8
+  exclude:
+    - "*.tmp"
+    - ".DS_Store"
+    - "Thumbs.db"
+    - "*.~lock*"
+  max_depth: -1              # -1 = unlimited
+
+database:
+  path: /data/mediahub.db    # Same index the webapp uses (MEDIACTL_DB_PATH)
+
+moc:
+  output_dir: /data/vault    # Where MOCs are written (on the volume, so they persist)
+
+sidecars:
+  enabled: false
+  output_dir: ""
+
+backup:
+  enabled: false
+  source: ""
+  destination: ""
+  exclude:
+    - "*.tmp"
+    - ".DS_Store"
+  state_file: /data/backup_state.json

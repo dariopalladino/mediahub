@@ -31,7 +31,19 @@ from pathlib import Path
 from typing import IO
 
 PARTIAL_HASH_BYTES = 4 * 1024 * 1024  # 4 MB
-CHUNK_SIZE = 65536  # 64 KB read chunks
+# 8 MiB read chunks. Matters most over SMB: each .read() is one SMB2 Read
+# request/response round trip, and on a high-latency link the per-request
+# overhead — not bandwidth — dominates. smbclient clamps the actual request to
+# the server's negotiated max_read_size, so this is an upper bound rather than
+# a promise — asking for more than the server allows costs nothing.
+#
+# Measured against the Synology (SMB 3.1.1, max_read_size 8 MiB, ~4 ms RTT):
+#     64 KiB ->  9.2 MB/s     1 MiB -> 44.8 MB/s     8 MiB -> 75.6 MB/s
+#
+# Pair this with buffering=0 on smbclient.open_file(): the default (-1) wraps
+# the handle in a 64 KiB BufferedReader, which only gets bypassed because our
+# requests are larger than it.
+CHUNK_SIZE = 8 * 1024 * 1024
 
 
 def _hash_stream(stream: IO[bytes], algo: str, max_bytes: int = -1) -> str:
@@ -62,6 +74,23 @@ def _hash_stream(stream: IO[bytes], algo: str, max_bytes: int = -1) -> str:
         h.update(chunk)
         read += len(chunk)
     return h.hexdigest()
+
+
+def hash_stream_partial(stream: IO[bytes]) -> str:
+    """Compute MD5 of the first PARTIAL_HASH_BYTES of a binary stream.
+
+    The cheap middle stage of the dedupe funnel. A file that is unique in
+    (size_bytes, partial_md5) cannot have a duplicate, so it never needs to be
+    read in full — which over SMB is the difference between reading 4 MB and
+    reading the entire share.
+
+    Args:
+        stream: Open binary stream (local file or SMB stream).
+
+    Returns:
+        MD5 hex digest of the first 4 MB.
+    """
+    return _hash_stream(stream, "md5", max_bytes=PARTIAL_HASH_BYTES)
 
 
 def hash_file_partial(path: Path) -> str:

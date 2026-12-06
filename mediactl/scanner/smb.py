@@ -36,6 +36,23 @@ log = structlog.get_logger()
 _SMB_URI_RE = re.compile(r"^smb://([^/]+)/([^/]+)(/.*)?$", re.IGNORECASE)
 
 
+def _iso(dt: datetime | None) -> str | None:
+    """Render a timestamp from SMB directory info as an ISO8601 string.
+
+    smbprotocol hands these back as datetime objects already; this only
+    normalises tz-naive values to UTC and swallows the degenerate ones some
+    servers emit for files with no recorded creation time.
+    """
+    if dt is None:
+        return None
+    try:
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.isoformat()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def parse_smb_uri(uri: str) -> tuple[str, str, str]:
     """Parse smb://host/share[/path] URI.
 
@@ -127,34 +144,30 @@ class SMBScanner(BaseScanner):
             if self._is_excluded(entry.name):
                 continue
 
-            try:
-                stat = entry.stat()
-            except Exception as exc:
-                log.warning("scanner.smb.stat_error", name=entry.name, error=str(exc))
-                continue
-
             full_smb_path = smb_path.rstrip("\\") + "\\" + entry.name
 
             if entry.is_file():
-                # Build SMB URI for this file
+                # scandir() already returned size and timestamps for every entry
+                # (FileIdFullDirectoryInformation), and entry.smb_info exposes
+                # that with no further I/O.
+                #
+                # entry.stat() looks equivalent but is documented as "always
+                # requires an extra SMB call": it routes to lstat(), i.e. a
+                # CREATE -> QUERY_INFO -> CLOSE cycle. At ~4 ms RTT that was
+                # ~12 ms of pure round-trip latency per file, spent re-fetching
+                # data already sitting in memory.
+                info = entry.smb_info
+
                 rel = full_smb_path.replace(smb_root, "").replace("\\", "/")
                 smb_uri = f"smb://{host}/{share}{rel}"
-
-                mtime = None
-                ctime = None
-                try:
-                    mtime = datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat()
-                    ctime = datetime.fromtimestamp(stat.st_ctime, tz=UTC).isoformat()
-                except Exception:
-                    pass
 
                 yield FileEntry(
                     path=smb_uri,
                     filename=entry.name,
                     extension=PurePosixPath(entry.name).suffix.lstrip(".").lower(),
-                    size_bytes=stat.st_size,
-                    modified_at=mtime,
-                    created_at=ctime,
+                    size_bytes=info.end_of_file,
+                    modified_at=_iso(info.last_write_time),
+                    created_at=_iso(info.creation_time),
                     smb_uri=smb_uri,
                     is_local=False,
                 )

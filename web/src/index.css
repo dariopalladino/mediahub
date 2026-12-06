@@ -1,0 +1,95 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+  Design tokens — light is the default (:root), dark is selected via .dark on <html>.
+  Values are RGB triplets so Tailwind's `rgb(var(--x) / <alpha-value>)` can apply
+  opacity. Categorical s1..s8 is the validated palette (see dataviz skill); text
+  always wears ink tokens, never a series color.
+*/
+:root {
+  --page: 249 249 247;
+  --surface-1: 252 252 251;
+  --surface-2: 243 243 240;
+
+  --ink-1: 11 11 11;
+  --ink-2: 82 81 78;
+  --muted: 137 135 129;
+  --hairline: 225 224 217;
+
+  /* Categorical series — light steps */
+  --s1: 42 120 214;   /* blue */
+  --s2: 235 104 52;   /* orange */
+  --s3: 27 175 122;   /* aqua */
+  --s4: 237 161 0;    /* yellow */
+  --s5: 232 123 164;  /* magenta */
+  --s6: 0 131 0;      /* green */
+  --s7: 98 80 214;    /* violet */
+  --s8: 227 73 72;    /* red */
+
+  /* Status — fixed, reserved for state (good/warning/serious/critical) */
+  --good: 12 163 12;
+  --warning: 250 178 25;
+  --serious: 236 131 90;
+  --critical: 208 59 59;
+
+  color-scheme: light;
+}
+
+.dark {
+  --page: 13 13 13;
+  --surface-1: 26 26 25;
+  --surface-2: 35 35 33;
+
+  --ink-1: 240 239 236;
+  --ink-2: 195 194 183;
+  --muted: 137 135 129;
+  --hairline: 44 44 42;
+
+  /* Categorical series — dark steps */
+  --s1: 57 135 229;
+  --s2: 217 89 38;
+  --s3: 25 158 112;
+  --s4: 201 133 0;
+  --s5: 213 81 129;
+  --s6: 12 163 12;
+  --s7: 144 133 233;
+  --s8: 230 103 103;
+
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-page text-ink antialiased;
+}
+
+/* Thin, recessive scrollbars that match the surface */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--hairline)) transparent;
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center gap-1.5 rounded-lg bg-s1 px-3 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center gap-1.5 rounded-lg border border-hairline px-3 py-2 text-sm font-medium text-ink-2 transition-colors hover:bg-surface-2;
+  }
+}
+
+/* Indeterminate progress bar for a running job (no known total). */
+@keyframes indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+.animate-indeterminate {
+  animation: indeterminate 1.4s ease-in-out infinite;
+}
