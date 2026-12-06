@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Python ≥ 3.12; existing stack only (SQLModel, FastAPI, typer, structlog). New deps allowed: `sqlite-vec`, `httpx`.
+- Python ≥ 3.12; existing stack only (SQLModel, FastAPI, typer, structlog). New deps allowed: `sqlite-vec`, `litellm` (AI provider backend — Ollama and any OpenAI-compatible endpoint through one code path; httpx arrives transitively via litellm).
 - Every new `.py` file carries the standard GPL header block used across `mediactl/` (copy from any existing module).
 - Ruff: line-length 100, rules E/F/W/I/UP/B/SIM. Tests may use `assert` freely (S101 ignored in tests).
 - All timestamps: UTC ISO-8601 strings via `datetime.now(tz=UTC).isoformat()` — same convention as `mediactl/jobs.py::_now()`.
