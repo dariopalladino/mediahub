@@ -28,6 +28,8 @@ dependencies = [
     "mcp>=2.0.0",
     "fastapi>=0.125",
     "uvicorn[standard]>=0.30",
+    "litellm>=1.112.2",
+    "sqlite-vec>=0.1.9",
 ]
 
 [project.optional-dependencies]

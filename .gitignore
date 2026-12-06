@@ -17,6 +17,7 @@ env/
 
 # uv
 .uv/
+.uv-cache/
 uv.lock
 
 # Testing
