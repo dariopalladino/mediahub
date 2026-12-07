@@ -615,17 +615,25 @@ def knowledge_run(
             raise typer.Exit(1)
 
     filters = _build_filters(extensions, dirs)
+    # Track whether the user actually supplied a scope flag. A bare run must keep
+    # the job's saved filters (run_pipeline reads them from the DB); only an
+    # explicit --extensions/--dirs refreshes the job's scope.
+    flags_passed = extensions is not None or dirs is not None
 
     with get_session() as session:
         existing = session.exec(select(SemanticJob).where(SemanticJob.name == job)).first()
         if existing is None:
             created = create_job(session, name=job, filters=filters)
-        else:
-            # Refresh this manual invocation's filters on the existing job.
+        elif flags_passed:
+            # Refresh the job's saved scope for this explicit invocation.
             created = existing
             created.filters_json = json.dumps(filters) if filters else None
             session.add(created)
             session.commit()
+        else:
+            # Bare run on an existing job: leave its saved filters untouched so
+            # the run uses the job's persisted scope, not everything eligible.
+            created = existing
         job_id = created.id  # capture before the session closes
 
     with get_session() as session:

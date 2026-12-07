@@ -44,6 +44,7 @@ from mediactl.semantic.models import (
     KnowledgeFile,
     KnowledgeRecord,
     SemanticAssetState,
+    SemanticJob,
     SemanticJobRun,
 )
 from mediactl.semantic.processors import register
@@ -96,6 +97,22 @@ class FakeTextProcessor(SemanticProcessor):
     def analyse(self, content: str, llm: LanguageModel):
         # Use the base implementation (prompt + parse) so behaviour is exactly
         # what the pipeline sees in production.
+        return super().analyse(content, llm)
+
+
+class FakeMdProcessor(SemanticProcessor):
+    """Test processor for 'md': reads the file, fixed valid analysis."""
+
+    version = "test-1"
+    extensions = ("md",)
+
+    def supports(self, extension: str) -> bool:
+        return extension == "md"
+
+    def extract_content(self, file_path: Path) -> str:
+        return file_path.read_text(encoding="utf-8")
+
+    def analyse(self, content: str, llm: LanguageModel):
         return super().analyse(content, llm)
 
 
@@ -239,6 +256,60 @@ def test_knowledge_run_command(
             select(KnowledgeFile).where(KnowledgeFile.file_id == file_id)
         ).one()
         assert link.record_id == rec_id
+
+
+def test_knowledge_run_bare_preserves_job_filters(
+    db: None, config_path: Path, tmp_path: Path, runner: CliRunner
+) -> None:
+    """A bare `knowledge run --job NAME` (no flags) must NOT wipe the job's saved
+    filters, and the run must use the job's saved scope (not everything).
+
+    Pins the fix for: bare invocation overwrote filters_json to NULL, so a later
+    run processed ALL eligible files (scope expansion -> unexpected AI cost).
+    """
+    register(FakeTextProcessor)
+    register(FakeMdProcessor)
+    pipeline_mod._providers_override = _make_providers()
+
+    # Two eligible files: one in the job's saved scope (txt), one out of it (md).
+    txt_path = tmp_path / "doc.txt"
+    txt_path.write_text("hello world", encoding="utf-8")
+    md_path = tmp_path / "notes.md"
+    md_path.write_text("# notes", encoding="utf-8")
+
+    with get_session() as session:
+        _add_file(session, str(txt_path), sha256=_sha256_hex(txt_path))
+        _add_file(session, str(md_path), sha256=_sha256_hex(md_path))
+        # Job saved with a txt-only scope.
+        create_job(session, name="weekly", filters={"extensions": ["txt"]})
+
+    # Bare run: no --extensions / --dirs flags.
+    result = runner.invoke(
+        app, ["knowledge", "run", "--job", "weekly", "--config", str(config_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+
+    # The job's saved filters are NOT wiped to NULL.
+    with get_session() as session:
+        job = session.exec(select(SemanticJob).where(SemanticJob.name == "weekly")).one()
+        assert job.filters_json is not None, "bare run wiped the job's saved filters"
+        assert json.loads(job.filters_json) == {"extensions": ["txt"]}
+
+    # The run used the saved scope: txt file processed, md file left untouched.
+    with get_session() as session:
+        assert (
+            session.exec(
+                select(KnowledgeRecord).where(KnowledgeRecord.sha256 == _sha256_hex(txt_path))
+            ).first()
+            is not None
+        ), "in-scope txt file should have been processed"
+        assert (
+            session.exec(
+                select(KnowledgeRecord).where(KnowledgeRecord.sha256 == _sha256_hex(md_path))
+            ).first()
+            is None
+        ), "out-of-scope md file must NOT be processed under the saved txt scope"
 
 
 def test_knowledge_status_command(
