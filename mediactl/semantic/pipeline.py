@@ -1,0 +1,367 @@
+"""
+    Local-first media indexing and deduplication CLI.
+    Copyright (C) 2026  Dario Palladino
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+Minimal semantic pipeline (phase 01): the per-asset flow plus no-op hooks for
+relationship retrieval/validation (stages 6-7, implemented in phase 03).
+
+For each eligible file the pipeline:
+  1. claims the per-asset lock (atomic; a lost claim means another worker has
+     it, so the asset is skipped),
+  2. computes sha256 (streamed in 1 MiB chunks) when the index has none,
+  3. reuses an existing knowledge record for the same sha256 (duplicate reuse:
+     link the file, no provider calls),
+  4. extracts + analyses content through the extension's processor (schema-
+     invalid AI output raises ValidationError here),
+  5. embeds the text and checks the vector dimension against the configured
+     embedding model,
+  then persists in ONE transaction: the KnowledgeRecord (status 'done'), the
+  KnowledgeFile link, the vec row, and the asset's last_hash. release_asset(done)
+  follows.
+
+Setting ``SemanticAssetState.last_hash`` in the persist transaction is what makes
+an unchanged file skip on re-run: ``eligible_files`` excludes a file only when it
+is 'done' with ``last_hash == coalesce(File.sha256, File.md5)``. The pipeline does
+NOT write back to ``File.sha256`` — that column is owned by scan/dedupe, which
+re-hashes changed files before the pipeline runs. Writing a computed hash back
+here would make ``eligible_files`` trust a possibly-stale DB value and wrongly skip
+a file whose content changed since the last scan. A file with no stored hash at all
+stays re-eligible (it cannot be confirmed unchanged), which is the safe default.
+
+Any exception during the per-asset stages marks the asset failed (never aborts
+the run) — per-asset failure isolation. File contents are untrusted data: they
+only ever reach the LLM inside <data>...</data> delimiters (the processor's job)
+and are never concatenated into code, paths, or commands. The pipeline never
+writes to original files — DB only.
+
+All knowledge-base writes go through the caller's session factory (WAL, single
+writer). Timestamps follow mediactl/jobs.py::_now() (UTC ISO-8601).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+import structlog
+from sqlalchemy import text
+from sqlmodel import Session, select
+
+from mediactl.db.models import File
+from mediactl.semantic.jobs import claim_asset, eligible_files, release_asset
+from mediactl.semantic.models import (
+    KnowledgeFile,
+    KnowledgeRecord,
+    SemanticAssetState,
+    load_vec_extension,
+)
+from mediactl.semantic.processors import processor_for
+from mediactl.semantic.providers import Providers
+
+log = structlog.get_logger()
+
+# Streaming hash chunk size: 1 MiB keeps large files out of memory.
+_HASH_CHUNK = 1024 * 1024
+
+# Module-level test seam (Task 7's CLI relies on this): when set, run_pipeline
+# uses these providers instead of building them from config. Tests inject fake
+# providers here so no real AI server is needed. Reset to None after use.
+_providers_override: Providers | None = None
+
+
+def _now() -> str:
+    """UTC ISO-8601 timestamp (same convention as mediactl/jobs.py::_now)."""
+    return datetime.now(tz=UTC).isoformat()
+
+
+def _sha256_of(path: Path) -> str:
+    """Stream a file through hashlib.sha256 in 1 MiB chunks (no full read)."""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(_HASH_CHUNK):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _text_to_embed(analysis) -> str:
+    """The text that gets embedded for a record.
+
+    Prefers the analysis summary, falls back to description, then title; an
+    empty string is a last resort so the embed call always has input.
+    """
+    return analysis.summary or analysis.description or analysis.title or ""
+
+
+def _set_asset_last_hash(session: Session, file_id: int, sha256: str) -> None:
+    """Set the asset's last_hash (look up or create the state row).
+
+    This is what makes an unchanged file skip on re-run (see module docstring).
+    """
+    state = session.exec(
+        select(SemanticAssetState).where(SemanticAssetState.file_id == file_id)
+    ).first()
+    if state is None:
+        state = SemanticAssetState(file_id=file_id, status="processing", updated_at=_now())
+        session.add(state)
+    state.last_hash = sha256
+
+
+def _retrieve_candidates(session: Session, vector: list[float]) -> list[int]:
+    """Stage 6 (no-op in phase 01): retrieve candidate related records.
+
+    Phase 03 implements embedding-similarity + metadata-overlap retrieval over
+    the new record's vector. Returns candidate knowledge-record ids.
+    """
+    return []
+
+
+def _validate_relationships(
+    session: Session, record_id: int, candidates: list[int]
+) -> list[dict]:
+    """Stage 7 (no-op in phase 01): validate candidate relationships.
+
+    Phase 03 implements LLM validation of the retrieved candidates, persisting
+    only supported relationships. Returns validated relationship dicts.
+    """
+    return []
+
+
+def _persist(
+    session: Session,
+    file_id: int,
+    sha256: str,
+    analysis,
+    vector: list[float],
+    model_name: str,
+    processor_version: str | None,
+) -> int:
+    """Persist record + link + vec row + last_hash in ONE transaction.
+
+    Returns the new KnowledgeRecord id. The whole thing is a single
+    session.commit(), so either all of it lands or none does. The asset's
+    last_hash is set here (release_asset has no such parameter) — that is what
+    makes an unchanged file skip on the next run.
+    """
+    now = _now()
+
+    # Staleness (REVIEW FOCUS #5): if this file had a prior record for an old
+    # hash, mark it stale before inserting the new one.
+    prior = session.exec(
+        select(KnowledgeFile).where(KnowledgeFile.file_id == file_id)
+    ).first()
+    if prior is not None:
+        old_record = session.get(KnowledgeRecord, prior.record_id)
+        if old_record is not None and old_record.sha256 != sha256:
+            old_record.status = "stale"
+
+    record = KnowledgeRecord(
+        knowledge_id="kn_" + sha256[:16],
+        sha256=sha256,
+        title=analysis.title,
+        description=analysis.description,
+        summary=analysis.summary,
+        topics=json.dumps(analysis.topics) if analysis.topics else None,
+        entities_json=(
+            json.dumps([e.model_dump() for e in analysis.entities])
+            if analysis.entities
+            else None
+        ),
+        dates_json=json.dumps(analysis.dates) if analysis.dates else None,
+        locations_json=(
+            json.dumps(analysis.locations) if analysis.locations else None
+        ),
+        model_name=model_name,
+        processor_version=processor_version,
+        status="done",
+        processed_at=now,
+    )
+    session.add(record)
+    session.flush()  # assign record.id for the link + vec rowid
+
+    session.add(KnowledgeFile(file_id=file_id, record_id=record.id))
+
+    # vec row: float32 little-endian BLOB, rowid = record.id (the documented
+    # sqlite-vec encoding). The dimension was already checked by the caller.
+    # The sqlite-vec extension is per-connection: load it on this session's
+    # connection before touching vec_knowledge (a no-op if already loaded).
+    load_vec_extension(session.connection().connection.dbapi_connection)
+    blob = struct.pack(f"<{len(vector)}f", *vector)
+    session.execute(
+        text("INSERT INTO vec_knowledge (rowid, embedding) VALUES (:rid, :emb)"),
+        {"rid": record.id, "emb": blob},
+    )
+
+    _set_asset_last_hash(session, file_id, sha256)
+
+    session.commit()
+    return record.id
+
+
+def _process_asset(
+    session_factory: Callable[[], Session],
+    providers: Providers,
+    file: File,
+) -> str:
+    """Run the per-asset flow for one eligible file.
+
+    Returns 'processed' | 'skipped' | 'failed'. The per-asset body is contained
+    here so one asset's exception never aborts the whole run (REVIEW FOCUS #2).
+    """
+    file_id = file.id
+
+    with session_factory() as session:
+        # Stage 1: claim the per-asset lock. A lost claim means another worker
+        # has it — skip this asset.
+        if not claim_asset(session, file_id):
+            return "skipped"
+
+    try:
+        # Stage 2: compute sha256 when the index has none. A missing/unreadable
+        # file is a failure (we cannot hash what we cannot read). The computed
+        # value is used for this run only — File.sha256 stays owned by scan/dedupe.
+        sha256 = file.sha256
+        if sha256 is None:
+            try:
+                sha256 = _sha256_of(Path(file.path))
+            except OSError as exc:
+                with session_factory() as session:
+                    release_asset(session, file_id, "failed", error=str(exc))
+                return "failed"
+
+        with session_factory() as session:
+            # Stage 3: duplicate reuse — an existing record for this sha256 is
+            # linked to the file with no provider calls.
+            existing = session.exec(
+                select(KnowledgeRecord).where(KnowledgeRecord.sha256 == sha256)
+            ).first()
+            if existing is not None:
+                session.add(KnowledgeFile(file_id=file_id, record_id=existing.id))
+                _set_asset_last_hash(session, file_id, sha256)
+                # release_asset commits the link + last_hash + terminal status.
+                release_asset(session, file_id, "done", record_id=existing.id)
+                return "skipped"
+
+        # Stage 4: extract + analyse through the extension's processor.
+        processor = processor_for(file.extension or "")
+        if processor is None:
+            with session_factory() as session:
+                release_asset(session, file_id, "skipped")
+            return "skipped"
+
+        content = processor.extract_content(Path(file.path))
+        if content == "":
+            with session_factory() as session:
+                release_asset(session, file_id, "skipped")
+            return "skipped"
+
+        analysis = processor.analyse(content, providers.llm)  # may raise ValidationError
+
+        # Stage 5: embed with dimension check (REVIEW FOCUS #3).
+        vector = providers.embedding.embed([_text_to_embed(analysis)])[0]
+        if len(vector) != providers.embedding.dimension:
+            with session_factory() as session:
+                release_asset(
+                    session, file_id, "failed", error="embedding dimension mismatch"
+                )
+            return "failed"
+
+        # Persist in ONE transaction (record + link + vec row + last_hash).
+        with session_factory() as session:
+            record_id = _persist(
+                session,
+                file_id,
+                sha256,
+                analysis,
+                vector,
+                model_name=providers.llm.name,
+                processor_version=getattr(processor, "version", None),
+            )
+
+        # Stages 6-7 (no-op hooks in phase 01): retrieve candidate related
+        # records and validate relationships. Called with the real record id;
+        # nothing is persisted from them yet (phase 03).
+        with session_factory() as session:
+            _retrieve_candidates(session, vector)
+            _validate_relationships(session, record_id, [])
+
+        with session_factory() as session:
+            release_asset(session, file_id, "done", record_id=record_id)
+        return "processed"
+
+    except Exception as exc:  # per-asset failure isolation (REVIEW FOCUS #2)
+        log.warning("pipeline.asset_failed", file_id=file_id, error=str(exc))
+        with session_factory() as session:
+            release_asset(session, file_id, "failed", error=str(exc))
+        return "failed"
+
+
+def run_pipeline(
+    session_factory: Callable[[], Session],
+    providers: Providers | None = None,
+    job_id: int | None = None,
+) -> dict:
+    """Run the minimal semantic pipeline over all eligible files.
+
+    Args:
+        session_factory: zero-arg callable returning a fresh Session, so each
+            asset gets its own transaction and the pipeline can open/close per
+            asset.
+        providers: concrete model instances. When None, the module-level test
+            seam ``_providers_override`` is consulted; if that is also None,
+            providers are built from config (the production path).
+        job_id: optional semantic-job id; when given, the job's filters_json is
+            applied to eligible_files.
+
+    Returns:
+        {"processed": int, "skipped": int, "failed": int}
+    """
+    if providers is None:
+        if _providers_override is not None:
+            providers = _providers_override
+        else:
+            from mediactl.config import load_config
+            from mediactl.semantic.providers import build_providers
+
+            cfg = load_config(Path("config.yaml"))
+            providers = build_providers(cfg)
+
+    filters: dict | None = None
+    if job_id is not None:
+        from mediactl.semantic.models import SemanticJob
+
+        with session_factory() as session:
+            job = session.get(SemanticJob, job_id)
+            if job is not None and job.filters_json:
+                filters = json.loads(job.filters_json)
+
+    with session_factory() as session:
+        files = eligible_files(session, filters)
+
+    counts = {"processed": 0, "skipped": 0, "failed": 0}
+    for file in files:
+        outcome = _process_asset(session_factory, providers, file)
+        counts[outcome] += 1
+
+    log.info(
+        "pipeline.completed",
+        processed=counts["processed"],
+        skipped=counts["skipped"],
+        failed=counts["failed"],
+    )
+    return counts

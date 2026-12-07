@@ -182,6 +182,28 @@ class SemanticAssetState(SQLModel, table=True):
     updated_at: str = Field(nullable=False)
 
 
+def load_vec_extension(dbapi_conn) -> None:
+    """Load the sqlite-vec extension on a single DBAPI connection.
+
+    The extension is per-connection: a virtual table created on one connection
+    is unusable from any other (``no such module: vec0``) unless the extension
+    is loaded there too. Call this on every connection that will read or write
+    ``vec_knowledge`` — the pipeline loads it on its per-asset session's
+    connection before persisting, and tests load it on raw ``sqlite3``
+    connections before querying. Loading an already-loaded extension is a no-op
+    in SQLite, so this is safe to call repeatedly.
+
+    The import is lazy so that importing this module — and therefore
+    ``init_db`` — does not require sqlite-vec to be installed; only the callers
+    of this function need it.
+    """
+    import sqlite_vec  # lazy: keep module import independent of the extension
+
+    dbapi_conn.enable_load_extension(True)
+    sqlite_vec.load(dbapi_conn)
+    dbapi_conn.enable_load_extension(False)
+
+
 def ensure_vec_table(engine, dimension: int) -> None:
     """Create the sqlite-vec virtual table for knowledge embeddings if absent.
 
@@ -195,15 +217,9 @@ def ensure_vec_table(engine, dimension: int) -> None:
     this module — and therefore ``init_db`` — does not require sqlite-vec to be
     installed; only this function needs it.
     """
-    import sqlite_vec  # lazy: keep module import independent of the extension
-
     with engine.begin() as conn:
         dbapi = conn.connection.dbapi_connection
-        # Loading an already-loaded extension is a no-op in SQLite, so this is
-        # safe to call on every invocation.
-        dbapi.enable_load_extension(True)
-        sqlite_vec.load(dbapi)
-        dbapi.enable_load_extension(False)
+        load_vec_extension(dbapi)
 
         row = conn.execute(
             text("SELECT sql FROM sqlite_master WHERE name='vec_knowledge'")
