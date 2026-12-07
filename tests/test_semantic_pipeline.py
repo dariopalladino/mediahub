@@ -244,6 +244,46 @@ def test_unchanged_hash_skipped(db: None, tmp_path: Path) -> None:
     assert count == 1
 
 
+def test_md5_only_file_skipped_on_rerun(db: None, tmp_path: Path) -> None:
+    """M-2: a file with only an md5 (sha256 NULL) must skip on re-run, not be
+    reprocessed every run. last_hash is stored as the effective hash (md5), so
+    eligible_files' coalesce(sha256, md5) comparison matches on the next run."""
+    from mediactl.semantic.pipeline import run_pipeline
+
+    register(FakeTextProcessor)
+    p = tmp_path / "doc.txt"
+    p.write_text("hello world", encoding="utf-8")
+
+    # md5-only: sha256 is NULL, only the index's md5 is present.
+    with get_session() as session:
+        file_id = _add_file(session, str(p), sha256=None, md5="d" * 32)
+
+    providers = _make_providers()
+    first = run_pipeline(get_session, providers)
+    assert first == {"processed": 1, "skipped": 0, "failed": 0}
+
+    # last_hash must be the effective hash (the md5), not a computed sha256.
+    with get_session() as session:
+        state = session.exec(
+            select(SemanticAssetState).where(SemanticAssetState.file_id == file_id)
+        ).one()
+        assert state.last_hash == "d" * 32, (
+            f"last_hash should be the effective hash (md5), got {state.last_hash!r}"
+        )
+
+    # File unchanged: last_hash now matches coalesce(sha256, md5) = md5, so it
+    # is not eligible on the second run.
+    second = run_pipeline(get_session, providers)
+    assert second == {"processed": 0, "skipped": 0, "failed": 0}
+
+    # No provider calls on the second run (the file was not even eligible).
+    assert len(providers.llm.calls) == 1
+
+    with get_session() as session:
+        count = len(session.exec(select(KnowledgeRecord)).all())
+    assert count == 1
+
+
 def test_changed_hash_invalidates_record(db: None, tmp_path: Path) -> None:
     """REVIEW FOCUS #5: changed content stales the old record, new one is done."""
     from mediactl.semantic.pipeline import run_pipeline

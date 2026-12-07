@@ -108,6 +108,16 @@ def _text_to_embed(analysis) -> str:
     return analysis.summary or analysis.description or analysis.title or ""
 
 
+def _effective_hash(file: File) -> str | None:
+    """The file's effective hash, exactly as ``eligible_files`` computes it.
+
+    Mirrors the SQL ``coalesce(File.sha256, File.md5)``: sha256 with an md5
+    fallback, None when the index has no hash at all. Storing this (not always
+    sha256) as last_hash is what makes an md5-only file skip on re-run.
+    """
+    return file.sha256 if file.sha256 is not None else file.md5
+
+
 def _set_asset_last_hash(session: Session, file_id: int, sha256: str) -> None:
     """Set the asset's last_hash (look up or create the state row).
 
@@ -146,6 +156,7 @@ def _persist(
     session: Session,
     file_id: int,
     sha256: str,
+    last_hash: str | None,
     analysis,
     vector: list[float],
     model_name: str,
@@ -157,6 +168,12 @@ def _persist(
     session.commit(), so either all of it lands or none does. The asset's
     last_hash is set here (release_asset has no such parameter) — that is what
     makes an unchanged file skip on the next run.
+
+    ``sha256`` is the real content hash stored on the record; ``last_hash`` is
+    the file's *effective* hash (coalesce(sha256, md5)) that eligible_files
+    compares against. They differ for an md5-only file (sha256 NULL): the record
+    keeps the computed sha256, but last_hash must be the md5 or eligible_files
+    would never match it and reprocess the file every run.
     """
     now = _now()
 
@@ -207,7 +224,11 @@ def _persist(
         {"rid": record.id, "emb": blob},
     )
 
-    _set_asset_last_hash(session, file_id, sha256)
+    # Store the file's *effective* hash (not always sha256) so eligible_files'
+    # coalesce(sha256, md5) comparison matches on the next run. None (no index
+    # hash at all) leaves last_hash unset -> stays re-eligible, the safe default.
+    if last_hash is not None:
+        _set_asset_last_hash(session, file_id, last_hash)
 
     session.commit()
     return record.id
@@ -224,6 +245,11 @@ def _process_asset(
     here so one asset's exception never aborts the whole run (REVIEW FOCUS #2).
     """
     file_id = file.id
+
+    # The file's effective hash (coalesce(sha256, md5)) — what eligible_files
+    # compares last_hash against. Stored as last_hash so an unchanged file (of
+    # either hash kind) skips on the next run. None when no index hash exists.
+    last_hash = _effective_hash(file)
 
     with session_factory() as session:
         # Stage 1: claim the per-asset lock. A lost claim means another worker
@@ -252,7 +278,8 @@ def _process_asset(
             ).first()
             if existing is not None:
                 session.add(KnowledgeFile(file_id=file_id, record_id=existing.id))
-                _set_asset_last_hash(session, file_id, sha256)
+                if last_hash is not None:
+                    _set_asset_last_hash(session, file_id, last_hash)
                 # release_asset commits the link + last_hash + terminal status.
                 release_asset(session, file_id, "done", record_id=existing.id)
                 return "skipped"
@@ -287,6 +314,7 @@ def _process_asset(
                 session,
                 file_id,
                 sha256,
+                last_hash,
                 analysis,
                 vector,
                 model_name=providers.llm.name,
