@@ -376,7 +376,11 @@ def create_app(
     # works. WAL lets this writer coexist with the read-only engine below and any
     # concurrent readers.
     if cfg is not None:
-        init_db(db_path)
+        # Thread the embedding dimension so vec_knowledge is created in production,
+        # not only in tests. Only when semantic is enabled: a non-semantic deployment
+        # must neither require sqlite-vec nor create the table.
+        dimension = cfg.semantic.embedding_dimension if cfg.semantic.enabled else None
+        init_db(db_path, embedding_dimension=dimension)
 
     engine = readonly_engine(db_path)
 
@@ -831,8 +835,10 @@ def main() -> None:
     # run: init_db() creates the file + schema (idempotent), which lets the
     # read-only engine below open it and a first-ever web-triggered scan write to
     # it. create_app() re-calls init_db() when cfg is present — harmless, since
-    # it only creates missing tables/columns.
-    init_db(db_path)
+    # it only creates missing tables/columns. Thread the embedding dimension so
+    # vec_knowledge is created in production (only when semantic is enabled).
+    dimension = cfg.semantic.embedding_dimension if (cfg and cfg.semantic.enabled) else None
+    init_db(db_path, embedding_dimension=dimension)
 
     app = create_app(db_path, allowed_smb_host=(cfg.smb.host or None) if cfg else None, cfg=cfg)
 

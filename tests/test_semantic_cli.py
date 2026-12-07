@@ -352,6 +352,171 @@ def test_knowledge_list_command(
     assert "done" in result.output
 
 
+def test_init_db_from_config_creates_vec_table_when_semantic_enabled(
+    tmp_path: Path,
+) -> None:
+    """I-1: _init_db_from_config threads the embedding dimension so the production
+    vec_knowledge table is created (not only in tests)."""
+    import re
+    import sqlite3
+
+    from mediactl.cli import _init_db_from_config
+    from mediactl.config import load_config
+
+    # Fresh DB path (NOT the `db` fixture's) so we prove _init_db_from_config
+    # itself creates the table.
+    fresh = tmp_path / "fresh.db"
+    p = tmp_path / "cfg_enabled.yaml"
+    p.write_text(
+        f"""
+local:
+  path: {tmp_path}
+
+moc:
+  output_dir: {tmp_path / "vault"}
+
+database:
+  path: {fresh}
+
+semantic:
+  enabled: true
+  base_url: http://localhost:11434
+  llm_model: fake-llm
+  embedding_model: fake-embed
+  embedding_dimension: {DIM}
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(p)
+    _init_db_from_config(cfg)
+
+    conn = sqlite3.connect(fresh)
+    try:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='vec_knowledge'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "vec_knowledge table was not created in production"
+    m = re.search(r"float\[(\d+)\]", row[0])
+    assert m and int(m.group(1)) == DIM
+
+
+def test_init_db_from_config_skips_vec_table_when_semantic_disabled(
+    tmp_path: Path,
+) -> None:
+    """I-1 (negative): a non-semantic deployment must not create vec_knowledge nor
+    require sqlite-vec."""
+    import sqlite3
+
+    from mediactl.cli import _init_db_from_config
+    from mediactl.config import load_config
+
+    fresh = tmp_path / "fresh2.db"
+    p = tmp_path / "cfg_disabled.yaml"
+    p.write_text(
+        f"""
+local:
+  path: {tmp_path}
+
+moc:
+  output_dir: {tmp_path / "vault"}
+
+database:
+  path: {fresh}
+
+semantic:
+  enabled: false
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(p)
+    _init_db_from_config(cfg)
+
+    conn = sqlite3.connect(fresh)
+    try:
+        row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE name='vec_knowledge'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is None, "vec_knowledge must not be created when semantic is disabled"
+
+
+def test_knowledge_run_recovers_stuck_run_from_prior_crash(
+    db: None, config_path: Path, tmp_path: Path, runner: CliRunner
+) -> None:
+    """I-2 (entry reconcile): a run left 'running' by a prior crash must not block
+    the next `knowledge run` — it is reconciled to interrupted and a new run starts."""
+    register(FakeTextProcessor)
+    pipeline_mod._providers_override = _make_providers()
+
+    p = tmp_path / "doc.txt"
+    p.write_text("hello world", encoding="utf-8")
+
+    with get_session() as session:
+        file_id = _add_file(session, str(p), sha256=_sha256_hex(p))
+        job = create_job(session, "manual")
+        stuck_run = start_run(session, job)  # left 'running' (simulates a crash)
+        stuck_id = stuck_run.id
+        session.add(
+            SemanticAssetState(
+                file_id=file_id,
+                status="processing",
+                updated_at="2026-01-01T00:00:00+00:00",
+            )
+        )
+        session.commit()
+
+    # Without the entry reconcile, start_run would raise SemanticJobAlreadyRunning
+    # and exit 1. With it, the stuck run is cleared and a new one starts cleanly.
+    result = runner.invoke(
+        app, ["knowledge", "run", "--job", "manual", "--config", str(config_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+
+    with get_session() as session:
+        stuck = session.get(SemanticJobRun, stuck_id)
+        assert stuck.status == "interrupted", (
+            f"prior crashed run should be reconciled to interrupted, got {stuck.status}"
+        )
+
+
+def test_knowledge_run_marks_run_interrupted_on_pipeline_crash(
+    db: None, config_path: Path, tmp_path: Path, runner: CliRunner, monkeypatch
+) -> None:
+    """I-2 (crash handling): if run_pipeline raises, the run must be marked
+    interrupted (not left stuck 'running') and the error re-raised."""
+    register(FakeTextProcessor)
+
+    def _boom(session_factory, providers=None, job_id=None):
+        raise RuntimeError("simulated pipeline crash")
+
+    monkeypatch.setattr(pipeline_mod, "run_pipeline", _boom)
+    pipeline_mod._providers_override = _make_providers()
+
+    p = tmp_path / "doc.txt"
+    p.write_text("hello world", encoding="utf-8")
+    with get_session() as session:
+        _add_file(session, str(p), sha256=_sha256_hex(p))
+
+    result = runner.invoke(
+        app, ["knowledge", "run", "--job", "manual", "--config", str(config_path)]
+    )
+
+    # Non-zero exit (the error is re-raised), and the run is NOT stuck 'running'.
+    assert result.exit_code != 0, result.output
+
+    with get_session() as session:
+        run = session.exec(
+            select(SemanticJobRun).order_by(SemanticJobRun.started_at.desc())  # type: ignore[attr-defined]
+        ).first()
+        assert run is not None and run.status == "interrupted", (
+            f"crashed run should be interrupted, got {run.status if run else None}"
+        )
+
+
 def test_webapp_lifespan_reconciles_interrupted_run(
     db: None, config_path: Path, tmp_path: Path
 ) -> None:

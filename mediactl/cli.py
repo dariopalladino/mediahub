@@ -74,7 +74,27 @@ def _load_config_or_exit(config_path: Path):
 def _init_db_from_config(cfg) -> None:
     from mediactl.db.session import init_db
 
-    init_db(cfg.db_path)
+    # Thread the embedding dimension into init_db so the vec_knowledge table is
+    # created in production, not only in tests. Only when semantic is enabled: a
+    # non-semantic deployment must neither require sqlite-vec nor create the table.
+    dimension = cfg.semantic.embedding_dimension if cfg.semantic.enabled else None
+    init_db(cfg.db_path, embedding_dimension=dimension)
+
+
+def _reconcile_semantic() -> None:
+    """Recover semantic state left by a prior crash on the CLI's own surface.
+
+    A run killed mid-flight (SIGKILL, an older build without crash handling) can
+    leave a run stuck 'running' and assets stuck 'processing'. Reconciling before
+    starting a new run clears that state so `start_run` does not spuriously raise
+    SemanticJobAlreadyRunning. Mirrors the webapp lifespan reconcile; idempotent,
+    a no-op when nothing is stuck.
+    """
+    from mediactl.db.session import get_session
+    from mediactl.semantic.jobs import reconcile_after_restart
+
+    with get_session() as session:
+        reconcile_after_restart(session)
 
 
 def _resolve_smb_credentials(
@@ -589,6 +609,8 @@ def knowledge_run(
 
     cfg = _load_config_or_exit(config)
     _init_db_from_config(cfg)
+    # Recover any state a prior crashed run left behind before we start our own.
+    _reconcile_semantic()
 
     from sqlmodel import select
 
@@ -645,7 +667,15 @@ def knowledge_run(
             raise typer.Exit(1)
         run_id = run.id  # capture before the session closes
 
-    result = _pipeline_mod.run_pipeline(get_session, providers, job_id=job_id)
+    try:
+        result = _pipeline_mod.run_pipeline(get_session, providers, job_id=job_id)
+    except Exception as exc:  # noqa: BLE001 - any pipeline failure must not leave the run stuck
+        # Mark the run interrupted so the next `knowledge run` can start cleanly,
+        # then re-raise so the user sees the real error and a non-zero exit.
+        with get_session() as session:
+            run = session.get(SemanticJobRun, run_id)
+            finish_run(session, run, "interrupted", error=str(exc))
+        raise
 
     # Derive the run's terminal status: all-failed -> failed, else completed.
     total = result["processed"] + result["skipped"] + result["failed"]
