@@ -387,6 +387,18 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # Startup reconcile (Review Focus #4): an interrupted semantic run must not
+        # leave assets stuck in 'processing' or runs in 'running'. Only when the
+        # read-write engine is available (cfg present) — a pure read-only deployment
+        # has no writer and nothing to reconcile.
+        if cfg is not None:
+            from mediactl.db.session import get_session
+            from mediactl.semantic.jobs import reconcile_after_restart
+
+            with get_session() as session:
+                reconciled = reconcile_after_restart(session)
+            if reconciled:
+                log.info("webapp.semantic_reconciled", assets=reconciled)
         log.info("webapp.started", db_path=str(db_path))
         yield
         engine.dispose()
