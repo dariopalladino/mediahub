@@ -74,6 +74,26 @@ def test_unregistered_extension_returns_none():
     assert processor_for("pdf") is None
 
 
+class DottedExtProcessor(SemanticProcessor):
+    """Test processor declaring its extension WITH a leading dot."""
+
+    version = "test-1"
+    extensions = (".txt",)
+
+    def supports(self, extension: str) -> bool:
+        return extension == "txt"
+
+    def extract_content(self, file_path: Path) -> str:
+        return file_path.read_text(encoding="utf-8")
+
+
+def test_register_strips_leading_dot_from_extension():
+    """A processor declaring extensions = (".txt",) must register under "txt" so
+    that processor_for("txt") finds it (register and lookup normalize identically)."""
+    register(DottedExtProcessor)
+    assert isinstance(processor_for("txt"), DottedExtProcessor)
+
+
 def test_analyse_wraps_content_in_data_block():
     llm = FakeLLM(response='{"title": "T"}')
     proc = FakeProcessor()

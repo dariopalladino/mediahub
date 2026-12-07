@@ -34,7 +34,9 @@ def register(processor_cls: type[SemanticProcessor]) -> None:
     Later registrations for the same extension override earlier ones.
     """
     for ext in processor_cls.extensions:
-        _REGISTRY[ext.lower()] = processor_cls
+        # Match the lookup key exactly (lowercase, no leading dot) so a processor
+        # declaring extensions = (".txt",) registers under "txt" and is found.
+        _REGISTRY[ext.lower().lstrip(".")] = processor_cls
 
 
 def processor_for(extension: str) -> SemanticProcessor | None:
