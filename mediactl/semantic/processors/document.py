@@ -23,6 +23,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import docx  # python-docx, imported as `docx`
+import fitz  # pymupdf, imported as `fitz`
+
 from mediactl.semantic.processors.base import SemanticProcessor
 
 
@@ -40,3 +43,52 @@ class TextProcessor(SemanticProcessor):
             return file_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return ""  # unreadable or non-UTF-8 -> skip (never fabricate)
+
+
+class PdfProcessor(SemanticProcessor):
+    """Process PDF documents by extracting their text layer."""
+
+    version = "pdf-1"
+    extensions = ("pdf",)
+
+    def supports(self, extension: str) -> bool:
+        return extension == "pdf"
+
+    def extract_content(self, file_path: Path) -> str:
+        try:
+            doc = fitz.open(str(file_path))
+        except Exception:
+            return ""
+        try:
+            pages = [page.get_text() for page in doc]
+        except Exception:
+            return ""
+        finally:
+            doc.close()
+        return "\n\n".join(page for page in pages if page.strip())
+
+
+class DocxProcessor(SemanticProcessor):
+    """Process DOCX documents by extracting paragraphs and tables."""
+
+    version = "docx-1"
+    extensions = ("docx",)
+
+    def supports(self, extension: str) -> bool:
+        return extension == "docx"
+
+    def extract_content(self, file_path: Path) -> str:
+        try:
+            d = docx.Document(str(file_path))
+        except Exception:
+            return ""
+        parts: list[str] = []
+        for para in d.paragraphs:
+            if para.text.strip():
+                parts.append(para.text)
+        for table in d.tables:
+            for row in table.rows:
+                cells = [cell.text.strip() for cell in row.cells]
+                if any(cells):
+                    parts.append(" | ".join(cells))
+        return "\n".join(parts)
