@@ -24,8 +24,8 @@ For each eligible file the pipeline:
   2. computes sha256 (streamed in 1 MiB chunks) when the index has none,
   3. reuses an existing knowledge record for the same sha256 (duplicate reuse:
      link the file, no provider calls),
-  4. extracts + analyses content through the extension's processor (schema-
-     invalid AI output raises ValidationError here),
+  4. analyses content through the extension's processor hook (`analyse_file`)
+     (schema-invalid AI output raises ValidationError here),
   5. embeds the text and checks the vector dimension against the configured
      embedding model,
   then persists in ONE transaction: the KnowledgeRecord (status 'done'), the
@@ -284,20 +284,20 @@ def _process_asset(
                 release_asset(session, file_id, "done", record_id=existing.id)
                 return "skipped"
 
-        # Stage 4: extract + analyse through the extension's processor.
+        # Stage 4: analyse through the extension's processor. The hook returns
+        # None when there is nothing to analyse (empty text, or an image with no
+        # vision model) -> skip. Schema-invalid LLM output raises ValidationError.
         processor = processor_for(file.extension or "")
         if processor is None:
             with session_factory() as session:
                 release_asset(session, file_id, "skipped")
             return "skipped"
 
-        content = processor.extract_content(Path(file.path))
-        if content == "":
+        analysis = processor.analyse_file(Path(file.path), providers)  # may raise ValidationError
+        if analysis is None:
             with session_factory() as session:
                 release_asset(session, file_id, "skipped")
             return "skipped"
-
-        analysis = processor.analyse(content, providers.llm)  # may raise ValidationError
 
         # Stage 5: embed with dimension check (REVIEW FOCUS #3).
         vector = providers.embedding.embed([_text_to_embed(analysis)])[0]

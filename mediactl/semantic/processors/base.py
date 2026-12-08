@@ -35,11 +35,15 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
 from mediactl.semantic.providers.base import LanguageModel
 from mediactl.semantic.schemas import KnowledgeAnalysis, parse_analysis
+
+if TYPE_CHECKING:  # pragma: no cover - annotation only
+    from mediactl.semantic.providers import Providers
 
 # Fixed prompt template (binding security constraint — do not deviate).
 SYSTEM_PROMPT = (
@@ -110,3 +114,24 @@ class SemanticProcessor(ABC):
         except ValueError as exc:  # JSONDecodeError subclasses ValueError
             raise _malformed_json_error(response) from exc
         return parse_analysis(raw)
+
+    def analyse_file(
+        self, file_path: Path, providers: "Providers"  # noqa: UP037 - TYPE_CHECKING-only import
+    ) -> KnowledgeAnalysis | None:
+        """Analyse a file end-to-end. Default: extract text, then analyse it.
+
+        Returns ``None`` when there is nothing to analyse (empty content) — the
+        pipeline skips such assets. Subclasses with a non-text modality (e.g. images)
+        override this to use the appropriate provider (vision).
+
+        ``providers`` is typed under TYPE_CHECKING so importing processors never
+        pulls in the litellm-backed provider package.
+
+        Raises:
+            ValidationError: if the LLM response is schema-invalid (propagates to the
+                pipeline, which marks the asset failed).
+        """
+        content = self.extract_content(file_path)
+        if content == "":
+            return None
+        return self.analyse(content, providers.llm)

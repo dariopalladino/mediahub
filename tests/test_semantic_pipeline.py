@@ -439,3 +439,24 @@ def test_embedding_dim_mismatch_fails_asset(db: None, tmp_path: Path) -> None:
     with sqlite3.connect(tmp_path / "test.db") as conn:
         load_vec_extension(conn)  # per-connection extension; required to read vec_knowledge
         assert conn.execute("SELECT count(*) FROM vec_knowledge").fetchone()[0] == 0
+
+
+def test_empty_content_skipped_via_analyse_file(db: None, tmp_path: Path) -> None:
+    """REVIEW FOCUS (hook): empty content -> analyse_file returns None -> asset
+    skipped, zero provider calls, no record."""
+    from mediactl.semantic.pipeline import run_pipeline
+
+    register(FakeTextProcessor)
+    p = tmp_path / "empty.txt"
+    p.write_text("", encoding="utf-8")  # empty file -> extract_content returns ""
+
+    with get_session() as session:
+        _add_file(session, str(p), sha256=_sha256_hex(p))
+
+    providers = _make_providers()
+    result = run_pipeline(get_session, providers)
+
+    assert result == {"processed": 0, "skipped": 1, "failed": 0}
+    assert len(providers.llm.calls) == 0  # no LLM call for empty content
+    with get_session() as session:
+        assert len(session.exec(select(KnowledgeRecord)).all()) == 0
