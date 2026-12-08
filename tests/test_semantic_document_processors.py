@@ -50,6 +50,16 @@ def _make_docx(path: Path) -> None:
     d.save(str(path))
 
 
+def _make_blank_pdf(path: Path) -> None:
+    """Write a valid PDF with one page and no text layer (a scanned-page stand-in)."""
+    import fitz
+
+    doc = fitz.open()  # new empty PDF
+    doc.new_page()  # a page with no inserted text -> get_text() is empty/whitespace
+    doc.save(str(path))
+    doc.close()
+
+
 def test_text_processor_extracts_utf8(tmp_path):
     path = tmp_path / "notes.txt"
     text = "hello world\nsecond line — ünïcödé ✓\n"
@@ -88,6 +98,13 @@ def test_docx_processor_extracts_paragraphs_and_table(tmp_path):
 def test_corrupt_pdf_skips(tmp_path):
     path = tmp_path / "corrupt.pdf"
     path.write_bytes(b"%PDF-1.4 this is not a real pdf body")
+    assert PdfProcessor().extract_content(path) == ""
+
+
+def test_scanned_pdf_without_text_layer_returns_empty(tmp_path):
+    """A valid PDF with no text layer (scanned page) extracts "" -> pipeline skips it."""
+    path = tmp_path / "scanned.pdf"
+    _make_blank_pdf(path)
     assert PdfProcessor().extract_content(path) == ""
 
 

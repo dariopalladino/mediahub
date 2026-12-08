@@ -136,6 +136,30 @@ def _add_file(
     return f.id
 
 
+def _make_pdf(path: Path, text: str) -> None:
+    """Write a real single-page PDF with ``text`` in its text layer."""
+    import fitz
+
+    doc = fitz.open()  # new empty PDF
+    page = doc.new_page()
+    page.insert_text((72, 72), text)
+    doc.save(str(path))
+    doc.close()
+
+
+def _make_docx(path: Path) -> None:
+    """Write a real DOCX with two paragraphs and one table row."""
+    import docx
+
+    d = docx.Document()
+    d.add_paragraph("First paragraph.")
+    d.add_paragraph("Second paragraph.")
+    table = d.add_table(rows=1, cols=2)
+    table.rows[0].cells[0].text = "Alice"
+    table.rows[0].cells[1].text = "Engineer"
+    d.save(str(path))
+
+
 @pytest.fixture(autouse=True)
 def _clean_registry(monkeypatch):
     """Give every test a fresh, empty processor registry."""
@@ -260,6 +284,47 @@ def test_cross_media_embeddings(db: None, tmp_path: Path) -> None:
         _add_file(session, str(img), sha256=_sha256_hex(img))
 
     providers = _make_providers(vision=FakeVision())
+    result = run_pipeline(get_session, providers)
+
+    assert result == {"processed": 2, "skipped": 0, "failed": 0}
+
+    with get_session() as session:
+        recs = session.exec(select(KnowledgeRecord)).all()
+    assert len(recs) == 2
+
+    # Both records have a vec row of the right dimension.
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        load_vec_extension(conn)  # per-connection extension; required to read vec_knowledge
+        rows = conn.execute("SELECT embedding FROM vec_knowledge").fetchall()
+    assert len(rows) == 2
+    for (blob,) in rows:
+        vec = json.loads(blob) if isinstance(blob, str) else list(struct.unpack(f"<{DIM}f", blob))
+        assert len(vec) == DIM
+
+
+def test_pipeline_processes_pdf_and_docx(db: None, tmp_path: Path) -> None:
+    """PDF and DOCX flow end-to-end through the pipeline to records + vec rows."""
+    import sqlite3
+    import struct
+
+    import mediactl.semantic.processors as p
+    from mediactl.semantic.models import load_vec_extension
+    from mediactl.semantic.pipeline import run_pipeline
+    from mediactl.semantic.processors.document import DocxProcessor, PdfProcessor
+
+    p.register(PdfProcessor)
+    p.register(DocxProcessor)
+
+    pdf = tmp_path / "doc.pdf"
+    _make_pdf(pdf, "Hello PDF world")
+    docx = tmp_path / "doc.docx"
+    _make_docx(docx)
+
+    with get_session() as session:
+        _add_file(session, str(pdf), sha256=_sha256_hex(pdf))
+        _add_file(session, str(docx), sha256=_sha256_hex(docx))
+
+    providers = _make_providers()
     result = run_pipeline(get_session, providers)
 
     assert result == {"processed": 2, "skipped": 0, "failed": 0}
