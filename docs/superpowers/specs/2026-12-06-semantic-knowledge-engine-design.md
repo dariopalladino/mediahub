@@ -158,12 +158,18 @@ Optional Markdown export: YAML frontmatter (stable knowledge IDs), summaries, or
 | Phase | Scope | Deliverables |
 |---|---|---|
 | **01 — Semantic foundation** | Knowledge schema + migrations, processor interface (extends `MetadataPlugin`), AI provider abstraction, DB-backed persistent job execution | Schema, interfaces, job layer; tests + docs |
-| **02 — Content understanding** | Document (PDF/DOCX/TXT/MD) and image processors, structured knowledge records, embeddings | Working analysis for text+image files; tests + docs |
+| **02 — Content understanding** ✅ | Document (PDF/DOCX/TXT/MD) and image processors, structured knowledge records, embeddings | Working analysis for text+image files; tests + docs |
 | **03 — Knowledge discovery** | Semantic search, entity resolution, relationship reasoning, concept/event discovery | Graph populated with justified edges; tests + docs |
 | **04 — Integration** | Web Knowledge section, scheduling UI, Obsidian export, MCP tools | All integration surfaces; tests + docs |
 | **05 — Advanced intelligence** | Audio/video processors, automatic clustering, knowledge consolidation agent (periodic re-reasoning over existing records), relationship refinement | Full pipeline; tests + docs |
 
 Each phase: automated tests, documentation, regression on existing suite (`python3 -m unittest discover -s tests`).
+
+**Phase 02 — implemented.** Document processors (`TextProcessor`, `PdfProcessor`, `DocxProcessor`) and the
+`ImageProcessor` (vision hook) are registered at import time in `mediactl/semantic/processors/__init__.py`;
+the pipeline analyses text and image files end-to-end into structured `KnowledgeRecord`s with embeddings in the
+`vec_knowledge` table. Cross-media embeddings (a text file and an image both get vec rows) are covered by
+`tests/test_semantic_phase02_pipeline.py`. Full regression suite green (179 tests).
 
 ## Acceptance criteria (from spec, verbatim)
 
