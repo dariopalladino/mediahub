@@ -101,6 +101,8 @@ class SemanticConfig:
     transcription_model: str = ""  # empty = no audio transcription
     embedding_dimension: int = 384
     remote_authorized: bool = False  # ADR-002 gate for non-local base_url
+    top_k: int = 10                    # phase-03: max candidates retrieved per record
+    similarity_threshold: float = 0.5  # phase-03: min cosine similarity to keep a candidate
 
 
 @dataclass
@@ -237,6 +239,8 @@ def load_config(config_path: Path) -> Config:
             transcription_model=semantic_raw.get("transcription_model", ""),
             embedding_dimension=semantic_raw.get("embedding_dimension", 384),
             remote_authorized=semantic_raw.get("remote_authorized", False),
+            top_k=semantic_raw.get("top_k", 10),
+            similarity_threshold=semantic_raw.get("similarity_threshold", 0.5),
         ),
     )
 
