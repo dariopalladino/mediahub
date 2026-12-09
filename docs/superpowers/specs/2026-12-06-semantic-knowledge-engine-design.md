@@ -159,7 +159,7 @@ Optional Markdown export: YAML frontmatter (stable knowledge IDs), summaries, or
 |---|---|---|
 | **01 — Semantic foundation** | Knowledge schema + migrations, processor interface (extends `MetadataPlugin`), AI provider abstraction, DB-backed persistent job execution | Schema, interfaces, job layer; tests + docs |
 | **02 — Content understanding** ✅ | Document (PDF/DOCX/TXT/MD) and image processors, structured knowledge records, embeddings | Working analysis for text+image files; tests + docs |
-| **03 — Knowledge discovery** | Semantic search, entity resolution, relationship reasoning, concept/event discovery | Graph populated with justified edges; tests + docs |
+| **03 — Knowledge discovery** ✅ | Semantic search, entity resolution, relationship reasoning, concept/event discovery | Graph populated with justified edges; tests + docs |
 | **04 — Integration** | Web Knowledge section, scheduling UI, Obsidian export, MCP tools | All integration surfaces; tests + docs |
 | **05 — Advanced intelligence** | Audio/video processors, automatic clustering, knowledge consolidation agent (periodic re-reasoning over existing records), relationship refinement | Full pipeline; tests + docs |
 
@@ -169,7 +169,22 @@ Each phase: automated tests, documentation, regression on existing suite (`pytho
 `ImageProcessor` (vision hook) are registered at import time in `mediactl/semantic/processors/__init__.py`;
 the pipeline analyses text and image files end-to-end into structured `KnowledgeRecord`s with embeddings in the
 `vec_knowledge` table. Cross-media embeddings (a text file and an image both get vec rows) are covered by
-`tests/test_semantic_phase02_pipeline.py`. Full regression suite green (179 tests).
+`tests/test_semantic_phase02_pipeline.py`. Full regression suite green (183 tests).
+
+**Phase 03 — implemented.** Bounded semantic search (`mediactl/semantic/search.py`:
+top-k retrieval by embedding cosine similarity with a configurable threshold, excluding the
+query record itself and stale records), entity resolution (`entities.py`: canonical entities,
+first-seen-wins on normalized name, records linked to their entities), relationship reasoning
+(`relationships.py`: bounded candidate generation + LLM validation with a fabrication guard —
+proposals targeting non-retrieved records are dropped, never stored), and concept/event discovery
+(`discovery.py`: a bounded sweep grouping records by shared event-type entities and date/location
+pairs, reusing the same validation). All four are wired into pipeline stages 6-7 in
+`mediactl/semantic/pipeline.py`: per processed asset, entity resolution runs after persist and
+stages 6-7 retrieve + validate real candidates; `run_pipeline` ends with one bounded discovery
+sweep. The graph is populated with justified, evidence-based edges (status `proposed`, non-empty
+justification). Retrieval parameters are tunable config (`semantic.top_k`, `semantic.similarity_threshold`).
+Covered by `tests/test_semantic_search.py`, `test_semantic_entities.py`, `test_semantic_relationships.py`,
+`test_semantic_discovery.py`, and the end-to-end `tests/test_semantic_phase03_pipeline.py`.
 
 ## Acceptance criteria (from spec, verbatim)
 
