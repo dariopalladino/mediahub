@@ -64,6 +64,8 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 
 from mediactl.db.models import File
+from mediactl.semantic.discovery import discover_relationships
+from mediactl.semantic.entities import resolve_entities
 from mediactl.semantic.jobs import claim_asset, eligible_files, release_asset
 from mediactl.semantic.models import (
     KnowledgeFile,
@@ -73,6 +75,7 @@ from mediactl.semantic.models import (
 )
 from mediactl.semantic.processors import processor_for
 from mediactl.semantic.providers import Providers
+from mediactl.semantic.relationships import generate_candidates, validate_relationships
 
 log = structlog.get_logger()
 
@@ -130,26 +133,6 @@ def _set_asset_last_hash(session: Session, file_id: int, sha256: str) -> None:
         state = SemanticAssetState(file_id=file_id, status="processing", updated_at=_now())
         session.add(state)
     state.last_hash = sha256
-
-
-def _retrieve_candidates(session: Session, vector: list[float]) -> list[int]:
-    """Stage 6 (no-op in phase 01): retrieve candidate related records.
-
-    Phase 03 implements embedding-similarity + metadata-overlap retrieval over
-    the new record's vector. Returns candidate knowledge-record ids.
-    """
-    return []
-
-
-def _validate_relationships(
-    session: Session, record_id: int, candidates: list[int]
-) -> list[dict]:
-    """Stage 7 (no-op in phase 01): validate candidate relationships.
-
-    Phase 03 implements LLM validation of the retrieved candidates, persisting
-    only supported relationships. Returns validated relationship dicts.
-    """
-    return []
 
 
 def _persist(
@@ -238,6 +221,8 @@ def _process_asset(
     session_factory: Callable[[], Session],
     providers: Providers,
     file: File,
+    top_k: int = 10,
+    similarity_threshold: float = 0.5,
 ) -> str:
     """Run the per-asset flow for one eligible file.
 
@@ -321,12 +306,30 @@ def _process_asset(
                 processor_version=getattr(processor, "version", None),
             )
 
-        # Stages 6-7 (no-op hooks in phase 01): retrieve candidate related
-        # records and validate relationships. Called with the real record id;
-        # nothing is persisted from them yet (phase 03).
+        # Stages 6-7 (phase 03): entity resolution for the new record, then
+        # bounded retrieval of candidate related records and LLM validation.
         with session_factory() as session:
-            _retrieve_candidates(session, vector)
-            _validate_relationships(session, record_id, [])
+            rec = session.get(KnowledgeRecord, record_id)
+            entities = (
+                json.loads(rec.entities_json)
+                if rec is not None and rec.entities_json
+                else None
+            )
+            resolve_entities(session, record_id, entities)
+            candidates = generate_candidates(
+                session,
+                record_id,
+                vector,
+                top_k=top_k,
+                similarity_threshold=similarity_threshold,
+            )
+            # Only ask the LLM to validate when there is something to validate:
+            # with no retrieved candidates there are no possible edges, and an
+            # empty-candidate prompt would be a wasted LLM call. (This keeps the
+            # per-asset LLM-call count at one for a record with no neighbours,
+            # which the phase-01/02 pipeline tests rely on.)
+            if candidates:
+                validate_relationships(session, record_id, candidates, providers.llm)
 
         with session_factory() as session:
             release_asset(session, file_id, "done", record_id=record_id)
@@ -359,6 +362,8 @@ def run_pipeline(
     Returns:
         {"processed": int, "skipped": int, "failed": int}
     """
+    top_k = 10
+    similarity_threshold = 0.5
     if providers is None:
         if _providers_override is not None:
             providers = _providers_override
@@ -368,6 +373,8 @@ def run_pipeline(
 
             cfg = load_config(Path("config.yaml"))
             providers = build_providers(cfg)
+            top_k = cfg.semantic.top_k
+            similarity_threshold = cfg.semantic.similarity_threshold
 
     filters: dict | None = None
     if job_id is not None:
@@ -383,8 +390,19 @@ def run_pipeline(
 
     counts = {"processed": 0, "skipped": 0, "failed": 0}
     for file in files:
-        outcome = _process_asset(session_factory, providers, file)
+        outcome = _process_asset(
+            session_factory, providers, file, top_k=top_k, similarity_threshold=similarity_threshold
+        )
         counts[outcome] += 1
+
+    # Final bounded discovery sweep (phase 03): find cross-record associations the
+    # per-asset pass may have missed. A discovery failure must not fail the run —
+    # log and continue, consistent with per-asset isolation.
+    try:
+        with session_factory() as s:
+            discover_relationships(s, providers)
+    except Exception as exc:  # noqa: BLE001 - discovery is best-effort
+        log.warning("pipeline.discovery_failed", error=str(exc))
 
     log.info(
         "pipeline.completed",
