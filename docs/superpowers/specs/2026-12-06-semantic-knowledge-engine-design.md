@@ -160,7 +160,7 @@ Optional Markdown export: YAML frontmatter (stable knowledge IDs), summaries, or
 | **01 — Semantic foundation** | Knowledge schema + migrations, processor interface (extends `MetadataPlugin`), AI provider abstraction, DB-backed persistent job execution | Schema, interfaces, job layer; tests + docs |
 | **02 — Content understanding** ✅ | Document (PDF/DOCX/TXT/MD) and image processors, structured knowledge records, embeddings | Working analysis for text+image files; tests + docs |
 | **03 — Knowledge discovery** ✅ | Semantic search, entity resolution, relationship reasoning, concept/event discovery | Graph populated with justified edges; tests + docs |
-| **04 — Integration** | Web Knowledge section, scheduling UI, Obsidian export, MCP tools | All integration surfaces; tests + docs |
+| **04 — Integration** ✅ | Web Knowledge section, scheduling UI, Obsidian export, MCP tools | All integration surfaces; tests + docs |
 | **05 — Advanced intelligence** | Audio/video processors, automatic clustering, knowledge consolidation agent (periodic re-reasoning over existing records), relationship refinement | Full pipeline; tests + docs |
 
 Each phase: automated tests, documentation, regression on existing suite (`python3 -m unittest discover -s tests`).
@@ -185,6 +185,20 @@ sweep. The graph is populated with justified, evidence-based edges (status `prop
 justification). Retrieval parameters are tunable config (`semantic.top_k`, `semantic.similarity_threshold`).
 Covered by `tests/test_semantic_search.py`, `test_semantic_entities.py`, `test_semantic_relationships.py`,
 `test_semantic_discovery.py`, and the end-to-end `tests/test_semantic_phase03_pipeline.py`.
+
+**Phase 04 — implemented.** All four integration surfaces over the phase-01..03 knowledge base:
+a read-only query layer (`mediactl/semantic/query.py`: records, detail, related, stats, entity
+lookup) that every surface shares; seven read-only MCP tools (`mediactl/mcp_server.py`) with a
+clean-error guard so a downed embedding backend returns structured JSON rather than raising; web
+endpoints (`mediactl/webapp.py`: read-only knowledge routes plus token-gated job create/run,
+fail-closed 503/401); and an Obsidian export (`mediactl/semantic/export.py`) that projects the
+knowledge base into Markdown notes under a dedicated `mediahub-knowledge/` subfolder with a
+diff-not-clobber rule (user-edited notes are never overwritten; orphaned files counted, never
+deleted). The web frontend (`web/src/pages/Knowledge.tsx`) adds a Knowledge section — stats,
+records list with click-through detail and related records, and a scheduling panel to create/run
+semantic jobs — wired into the router and sidebar. Covered by `tests/test_semantic_query.py`,
+`test_mcp_semantic.py`, `test_webapp_semantic.py`, and `test_semantic_export.py`. Full regression
+suite green (238 tests); web build clean under `tsc -b` strict.
 
 ## Acceptance criteria (from spec, verbatim)
 
