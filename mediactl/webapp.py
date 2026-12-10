@@ -36,6 +36,15 @@ Endpoints:
     GET /api/activity          recent scan runs (activity feed)
     GET /api/content/{id}      stream file bytes, with HTTP Range support so
                                <video>/<audio> can seek
+    GET /api/knowledge         paginated knowledge records (read-only)
+    GET /api/knowledge/stats   aggregate counts across the knowledge base
+    GET /api/knowledge/{id}    full detail for one knowledge record
+    GET /api/knowledge/{id}/related  records related via Relationship edges
+    GET /api/semantic-jobs     semantic jobs, each with its latest run's status
+    GET /api/semantic-jobs/{id}/runs  run history for one semantic job
+    POST /api/semantic-jobs    create a named semantic job (token-protected)
+    POST /api/semantic-jobs/{id}/run  start a run in a background thread
+                               (token-protected; 409 while one is in progress)
 
 Run:  mediactl serve --config config.yaml   (see cli.py)
       or directly: uvicorn mediactl.webapp:create_app --factory ...
@@ -46,6 +55,7 @@ import mimetypes
 import os
 import re
 import secrets
+import threading
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
@@ -57,6 +67,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from mediactl import query
@@ -65,6 +76,10 @@ from mediactl.db.session import get_session, init_db, readonly_engine
 from mediactl.dedupe import run_dedupe
 from mediactl.jobs import JobAlreadyRunning, JobManager
 from mediactl.scan import ScanOptions, run_scan
+from mediactl.semantic import jobs as semantic_jobs
+from mediactl.semantic import query as semantic_query
+from mediactl.semantic.jobs import SemanticJobAlreadyRunning
+from mediactl.semantic.models import SemanticJob, SemanticJobRun
 
 if TYPE_CHECKING:  # pragma: no cover - annotation only
     from mediactl.config import Config
@@ -342,6 +357,48 @@ def _require_token(request: Request) -> None:
     scheme, _, token = header.partition(" ")
     if scheme.lower() != "bearer" or not secrets.compare_digest(token, expected):
         raise HTTPException(status_code=401, detail="Invalid or missing bearer token")
+
+
+class SemanticJobCreate(BaseModel):
+    """Body for POST /api/semantic-jobs."""
+
+    name: str
+    filters: dict | None = None
+    trigger: str = "manual"
+    cron_expr: str | None = None
+
+
+def _semantic_run_worker(job_id: int, run_id: int) -> None:
+    """Background worker for a web-triggered semantic run.
+
+    Module-level (not a closure) so tests can monkeypatch it to a no-op — the
+    endpoint only needs to create the run row and launch this thread.
+
+    Runs the pipeline with providers=None, so it builds them from config
+    (honouring cfg.semantic.top_k / similarity_threshold) — the same path as a
+    CLI run. The CLI remains the primary scheduling surface; this matches its
+    behaviour (documented v1 limitation).
+
+    The run row is created and committed by the endpoint before this thread
+    starts, so it is visible here on a fresh session. finish_run() commits the
+    terminal status; any pipeline failure is recorded as 'failed' with its error.
+    """
+    try:
+        from mediactl.semantic.pipeline import run_pipeline
+
+        run_pipeline(get_session, job_id=job_id)
+    except Exception as exc:  # noqa: BLE001 - a failed run must not kill the thread
+        log.warning("semantic_run_failed", job_id=job_id, run_id=run_id, error=str(exc))
+        with get_session() as session:
+            run = session.get(SemanticJobRun, run_id)
+            if run is not None:
+                semantic_jobs.finish_run(session, run, "failed", error=str(exc))
+        return
+
+    with get_session() as session:
+        run = session.get(SemanticJobRun, run_id)
+        if run is not None:  # pragma: no cover - the endpoint created it moments ago
+            semantic_jobs.finish_run(session, run, "completed")
 
 
 def create_app(
@@ -741,6 +798,139 @@ def create_app(
         if job is None:
             raise HTTPException(status_code=404, detail="No such job")
         return job.to_dict()
+
+    # --- Semantic knowledge base (read-only) + semantic-job scheduling --------
+    # Knowledge browsing reuses the phase-04 read-only query layer (task 1) over
+    # the per-app read-only engine, so it is safe alongside a concurrent writer.
+    # The two mutating endpoints (create job / start run) follow the scan/dedupe
+    # pattern: token-gated (fail-closed), cfg-gated, writing through the
+    # module-global read-write engine.
+
+    @app.get("/api/knowledge")
+    def knowledge_list(
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+    ) -> dict:
+        with session_scope() as session:
+            items = semantic_query.list_knowledge_records(session, limit=limit, offset=offset)
+        return {"items": items}
+
+    @app.get("/api/knowledge/stats")
+    def knowledge_stats() -> dict:
+        with session_scope() as session:
+            return semantic_query.knowledge_stats(session)
+
+    @app.get("/api/knowledge/{knowledge_id}")
+    def knowledge_detail(knowledge_id: str) -> dict:
+        with session_scope() as session:
+            record = semantic_query.get_knowledge_record(session, knowledge_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="No knowledge record with that id")
+        return record
+
+    @app.get("/api/knowledge/{knowledge_id}/related")
+    def knowledge_related(knowledge_id: str) -> dict:
+        with session_scope() as session:
+            items = semantic_query.get_related_files(session, knowledge_id)
+        return {"items": items}
+
+    @app.get("/api/semantic-jobs")
+    def semantic_jobs_list() -> dict:
+        with session_scope() as session:
+            jobs = session.exec(select(SemanticJob).order_by(SemanticJob.id)).all()
+            runs = session.exec(
+                select(SemanticJobRun).order_by(SemanticJobRun.id.desc())
+            ).all()
+        # Latest run per job (runs are id-ordered, so the first hit wins).
+        latest: dict[int, SemanticJobRun] = {}
+        for run in runs:
+            latest.setdefault(run.job_id, run)
+        items = []
+        for job in jobs:
+            item = {
+                "id": job.id,
+                "name": job.name,
+                "trigger": job.trigger,
+                "cron_expr": job.cron_expr,
+                "provider": job.provider,
+                "model_name": job.model_name,
+                "batch_size": job.batch_size,
+                "status": job.status,
+                "created_at": job.created_at,
+            }
+            run = latest.get(job.id)  # type: ignore[arg-type]
+            item["latest_run_status"] = run.status if run is not None else None
+            items.append(item)
+        return {"items": items}
+
+    @app.get("/api/semantic-jobs/{job_id}/runs")
+    def semantic_job_runs(job_id: int) -> dict:
+        with session_scope() as session:
+            job = session.get(SemanticJob, job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="No semantic job with that id")
+            runs = session.exec(
+                select(SemanticJobRun)
+                .where(SemanticJobRun.job_id == job_id)  # type: ignore[arg-type]
+                .order_by(SemanticJobRun.id.desc())
+            ).all()
+        return {
+            "items": [
+                {
+                    "id": r.id,
+                    "status": r.status,
+                    "started_at": r.started_at,
+                    "completed_at": r.completed_at,
+                    "files_total": r.files_total,
+                    "files_done": r.files_done,
+                    "error": r.error,
+                }
+                for r in runs
+            ]
+        }
+
+    @app.post("/api/semantic-jobs")
+    def create_semantic_job(body: SemanticJobCreate, request: Request) -> dict:
+        _require_token(request)
+        if cfg is None:
+            raise HTTPException(
+                status_code=503, detail="No config loaded; semantic jobs are unavailable."
+            )
+        with get_session() as session:
+            try:
+                job = semantic_jobs.create_job(
+                    session, body.name, filters=body.filters, trigger=body.trigger,
+                    cron_expr=body.cron_expr,
+                )
+            except IntegrityError:
+                raise HTTPException(
+                    status_code=409, detail=f"A semantic job named {body.name!r} already exists."
+                ) from None
+            return {"id": job.id, "name": job.name, "status": job.status}
+
+    @app.post("/api/semantic-jobs/{job_id}/run")
+    def run_semantic_job(job_id: int, request: Request) -> dict:
+        _require_token(request)
+        if cfg is None:
+            raise HTTPException(
+                status_code=503, detail="No config loaded; semantic jobs are unavailable."
+            )
+        with get_session() as session:
+            job = session.get(SemanticJob, job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="No semantic job with that id")
+            try:
+                run = semantic_jobs.start_run(session, job)
+            except SemanticJobAlreadyRunning as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            run_id = run.id
+            status = run.status
+
+        # The run row is committed above, so the worker (fresh session) sees it.
+        threading.Thread(
+            target=_semantic_run_worker, args=(job_id, run_id), daemon=True
+        ).start()
+        return {"run_id": run_id, "status": status}
 
     # Serve the built frontend (web/dist) from the same port as the API. The SPA
     # uses hash routing, so a plain static mount is enough: "/" serves index.html
