@@ -7,6 +7,7 @@ import { Dashboard } from "./pages/Dashboard";
 import { Files } from "./pages/Files";
 import { Activity } from "./pages/Activity";
 import { Operations } from "./pages/Operations";
+import { Knowledge } from "./pages/Knowledge";
 
 function Shell() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -29,6 +30,7 @@ function Shell() {
             <Route path="/files" element={<Files />} />
             <Route path="/activity" element={<Activity />} />
             <Route path="/operations" element={<Operations />} />
+            <Route path="/knowledge" element={<Knowledge />} />
             <Route path="*" element={<Dashboard />} />
           </Routes>
         </main>

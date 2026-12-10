@@ -74,6 +74,73 @@ export interface JobStart {
   status: string;
 }
 
+// --- Semantic knowledge base (read-only) + semantic-job scheduling ----------
+
+/** A content-level knowledge record as listed by GET /api/knowledge. */
+export interface KnowledgeRecord {
+  knowledge_id: string;
+  title: string | null;
+  summary: string | null;
+  topics: string[];
+  status: "active" | "stale";
+  processed_at: string;
+}
+
+/** Full detail for one record (GET /api/knowledge/{id}). */
+export interface KnowledgeDetail extends KnowledgeRecord {
+  description: string | null;
+  entities: { name: string | null; type: string | null }[];
+  dates: string[];
+  locations: string[];
+  model_name: string | null;
+  files: { id: number; path: string; extension: string | null }[];
+}
+
+/** A record related via a Relationship edge (GET /api/knowledge/{id}/related). */
+export interface KnowledgeRelated {
+  knowledge_id: string;
+  title: string | null;
+  type: string;
+  confidence: number;
+  files: { id: number; path: string; extension: string | null }[];
+}
+
+/** Aggregate counts across the knowledge base (GET /api/knowledge/stats). */
+export interface KnowledgeStats {
+  records: number;
+  active_records: number;
+  stale_records: number;
+  entities: number;
+  relationships: number;
+  topics: number;
+}
+
+/** A named, repeatable semantic processing job (GET /api/semantic-jobs). */
+export interface SemanticJob {
+  id: number;
+  name: string;
+  trigger: "manual" | "cron";
+  cron_expr: string | null;
+  provider: string;
+  model_name: string;
+  batch_size: number;
+  status: "active" | "paused";
+  created_at: string;
+  /** Status of the job's most recent run, or null when it has never run. */
+  latest_run_status: string | null;
+}
+
+/** One execution of a semantic job (GET /api/semantic-jobs/{id}/runs). */
+export interface SemanticJobRun {
+  id: number;
+  status: "pending" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  started_at: string | null;
+  completed_at: string | null;
+  files_total: number;
+  files_done: number;
+  error: string | null;
+}
+
 export type PreviewKind = "image" | "video" | "audio" | "pdf" | "download";
 
 export interface FilesQuery {
@@ -208,7 +275,25 @@ export const api = {
   deletePreview: (id: number) => getJsonAuth<DeletePreview>(`/api/file/${id}/delete-preview`),
   /** Destructively delete one file — from its original location AND the index. */
   deleteFile: (id: number) => deleteJob<{ deleted: boolean; id: number }>(`/api/file/${id}`),
+  // Semantic knowledge base (read-only).
+  knowledge: (limit = 50, offset = 0) => getJson<{ items: KnowledgeRecord[] }>(`/api/knowledge?limit=${limit}&offset=${offset}`),
+  knowledgeStats: () => getJson<KnowledgeStats>("/api/knowledge/stats"),
+  knowledgeRecord: (id: string) => getJson<KnowledgeDetail>(`/api/knowledge/${encodeURIComponent(id)}`),
+  knowledgeRelated: (id: string) => getJson<{ items: KnowledgeRelated[] }>(`/api/knowledge/${encodeURIComponent(id)}/related`),
+  semanticJobs: () => getJson<{ items: SemanticJob[] }>("/api/semantic-jobs"),
+  semanticJobRuns: (jobId: number) => getJson<{ items: SemanticJobRun[] }>(`/api/semantic-jobs/${jobId}/runs`),
+  // Semantic-job scheduling (token-protected).
+  createSemanticJob: (body: { name: string; filters?: Record<string, unknown> | null; trigger?: "manual" | "cron"; cron_expr?: string | null }) =>
+    postJob<{ id: number; name: string; status: string }>("/api/semantic-jobs", body),
+  runSemanticJob: (jobId: number) => postRun<{ run_id: number; status: string }>(`/api/semantic-jobs/${jobId}/run`),
 };
+
+/** Token-protected POST with no body (start a semantic run). */
+async function postRun<T>(url: string): Promise<T> {
+  const res = await fetch(url, { method: "POST", headers: authHeaders() });
+  if (!res.ok) throw new Error(await errorDetail(res));
+  return (await res.json()) as T;
+}
 
 /** URL that streams a file's bytes (Range-capable) for <img>/<video>/<audio>/pdf. */
 export function contentUrl(id: number): string {

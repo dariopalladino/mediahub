@@ -226,3 +226,12 @@ export const IconTrash = (p: P) => (
     <path d="M10 11v6M14 11v6" />
   </svg>
 );
+
+export const IconKnowledge = (p: P) => (
+  <svg {...base(p)}>
+    <circle cx="6" cy="6" r="2.5" />
+    <circle cx="18" cy="7" r="2.5" />
+    <circle cx="9" cy="18" r="2.5" />
+    <path d="m8.5 6.2 7-.5M6.6 8.4l1.8 7.2M16.4 8.9l-5.8 7.2" />
+  </svg>
+);

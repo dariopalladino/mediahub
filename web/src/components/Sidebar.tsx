@@ -1,9 +1,10 @@
 import { NavLink } from "react-router-dom";
-import { IconActivity, IconFiles, IconGrid, IconLogo, IconScan } from "../icons";
+import { IconActivity, IconFiles, IconGrid, IconKnowledge, IconLogo, IconScan } from "../icons";
 
 const NAV = [
   { to: "/", label: "Overview", icon: IconGrid, end: true },
   { to: "/files", label: "Files", icon: IconFiles, end: false },
+  { to: "/knowledge", label: "Knowledge", icon: IconKnowledge, end: false },
   { to: "/operations", label: "Operations", icon: IconScan, end: false },
   { to: "/activity", label: "Activity", icon: IconActivity, end: false },
 ];
