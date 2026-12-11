@@ -161,7 +161,7 @@ Optional Markdown export: YAML frontmatter (stable knowledge IDs), summaries, or
 | **02 — Content understanding** ✅ | Document (PDF/DOCX/TXT/MD) and image processors, structured knowledge records, embeddings | Working analysis for text+image files; tests + docs |
 | **03 — Knowledge discovery** ✅ | Semantic search, entity resolution, relationship reasoning, concept/event discovery | Graph populated with justified edges; tests + docs |
 | **04 — Integration** ✅ | Web Knowledge section, scheduling UI, Obsidian export, MCP tools | All integration surfaces; tests + docs |
-| **05 — Advanced intelligence** | Audio/video processors, automatic clustering, knowledge consolidation agent (periodic re-reasoning over existing records), relationship refinement | Full pipeline; tests + docs |
+| **05 — Advanced intelligence** ✅ | Audio/video processors, automatic clustering, knowledge consolidation agent (periodic re-reasoning over existing records), relationship refinement | Full pipeline; tests + docs |
 
 Each phase: automated tests, documentation, regression on existing suite (`python3 -m unittest discover -s tests`).
 
@@ -199,6 +199,28 @@ records list with click-through detail and related records, and a scheduling pan
 semantic jobs — wired into the router and sidebar. Covered by `tests/test_semantic_query.py`,
 `test_mcp_semantic.py`, `test_webapp_semantic.py`, and `test_semantic_export.py`. Full regression
 suite green (238 tests); web build clean under `tsc -b` strict.
+
+**Phase 05 — implemented.** Audio and video processors (`mediactl/semantic/processors/audio.py`,
+`video.py`) transcribe through the transcription provider (capability-gated: no `transcription_model`
+configured means the asset is skipped, never a failure) and analyse the transcript with the same
+`<data>`-wrapped LLM path as every other processor — no shell, ffmpeg, or subprocess. Automatic
+clustering (`mediactl/semantic/clustering.py`) links non-stale records with embeddings via bounded
+retrieval, forms connected components of size 2..`MAX_CLUSTER_SIZE` (16), and is fingerprint-idempotent
+(a cluster's member-set hash: unchanged clusters are left alone, vanished ones deleted members-first);
+each new cluster gets one best-effort LLM naming call (parse failure leaves the name unset, never
+raises). Bounded relationship refinement (`mediactl/semantic/refinement.py`) re-reasons over at most
+`MAX_REFINE_PER_SWEEP` (50) `proposed` edges per sweep, confirming or rejecting each with a
+justification merged into the edge's evidence. The consolidation agent (`mediactl/semantic/consolidation.py`)
+does two things: a mechanical staleness sync (a record whose linked files no longer support it —
+missing File row, or asset state not `done` for the file's current hash — is marked `stale`, so stale
+records drop out of retrieval, clustering, and refinement) and per-cluster insight synthesis (one LLM
+call per cluster without an insight, storing the insight with a 0..1 confidence). All four sweeps are
+wired into `run_pipeline`'s final sweep in `mediactl/semantic/pipeline.py` as best-effort passes —
+staleness sync first, then discovery (phase 03), clustering, refinement, consolidation — each in its
+own session with a failure logged without failing the run. Covered by
+`tests/test_semantic_audio_video_processors.py`, `test_semantic_clustering.py`,
+`test_semantic_refinement.py`, `test_semantic_consolidation.py`, and the end-to-end
+`tests/test_semantic_phase05_pipeline.py`.
 
 ## Acceptance criteria (from spec, verbatim)
 
