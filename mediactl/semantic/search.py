@@ -197,6 +197,16 @@ def _overlap(
     return shared_entities, shared_topics
 
 
+def embedding_for(session: Session, record_id: int) -> list[float] | None:
+    """The stored embedding for one knowledge record, or None if absent.
+
+    Public helper over :func:`_embeddings_for` for callers that need a single
+    record's vector (e.g. the phase-05 clustering sweep). Returns None when the
+    record has no vec_knowledge row.
+    """
+    return _embeddings_for(session, [record_id]).get(record_id)
+
+
 def retrieve_candidates(
     session: Session,
     record_id: int,

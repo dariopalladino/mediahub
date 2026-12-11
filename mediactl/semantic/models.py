@@ -130,6 +130,38 @@ class Relationship(SQLModel, table=True):
     created_at: str = Field(nullable=False)
 
 
+class KnowledgeCluster(SQLModel, table=True):
+    """A group of semantically similar knowledge records (phase 05 clustering).
+
+    Auto-created by init_db via create_all. ``fingerprint`` is the sha256 hex
+    of the sorted member record ids joined by "," — it makes the clustering
+    sweep idempotent: a second sweep over unchanged records finds an existing
+    cluster with the same fingerprint and makes no new LLM calls. ``insight`` /
+    ``insight_confidence`` are written later by the consolidation sweep.
+    """
+
+    __tablename__ = "knowledge_clusters"
+
+    id: int | None = Field(default=None, primary_key=True)
+    # sha256 hex of the sorted member record ids joined by ",".
+    fingerprint: str = Field(unique=True, index=True, nullable=False)
+    name: str | None = Field(default=None)
+    summary: str | None = Field(default=None)
+    # Written by the consolidation sweep (phase 05, task 4).
+    insight: str | None = Field(default=None)
+    insight_confidence: float | None = Field(default=None)
+    created_at: str = Field(nullable=False)
+
+
+class KnowledgeClusterMember(SQLModel, table=True):
+    """Link between a knowledge cluster and one of its member records."""
+
+    __tablename__ = "knowledge_cluster_members"
+
+    cluster_id: int = Field(foreign_key="knowledge_clusters.id", primary_key=True)
+    record_id: int = Field(foreign_key="knowledge_records.id", primary_key=True)
+
+
 class SemanticJob(SQLModel, table=True):
     """A named, repeatable semantic processing job."""
 
