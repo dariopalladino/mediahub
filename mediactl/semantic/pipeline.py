@@ -64,6 +64,8 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 
 from mediactl.db.models import File
+from mediactl.semantic.clustering import cluster_records
+from mediactl.semantic.consolidation import consolidate_insights, sync_staleness
 from mediactl.semantic.discovery import discover_relationships
 from mediactl.semantic.entities import resolve_entities
 from mediactl.semantic.jobs import claim_asset, eligible_files, release_asset
@@ -75,6 +77,7 @@ from mediactl.semantic.models import (
 )
 from mediactl.semantic.processors import processor_for
 from mediactl.semantic.providers import Providers
+from mediactl.semantic.refinement import refine_relationships
 from mediactl.semantic.relationships import generate_candidates, validate_relationships
 
 log = structlog.get_logger()
@@ -395,14 +398,41 @@ def run_pipeline(
         )
         counts[outcome] += 1
 
-    # Final bounded discovery sweep (phase 03): find cross-record associations the
-    # per-asset pass may have missed. A discovery failure must not fail the run —
-    # log and continue, consistent with per-asset isolation.
+    # Final collection-level sweeps (phase 03 discovery + phase 05): each runs in
+    # its own session, and a failure in any one is logged without failing the run —
+    # consistent with per-asset isolation. sync_staleness runs FIRST so stale
+    # records drop out of discovery/clustering/refinement.
+    try:
+        with session_factory() as s:
+            sync_staleness(s)
+    except Exception as exc:  # noqa: BLE001 - staleness sync is best-effort
+        log.warning("pipeline.sync_failed", error=str(exc))
+
+    # Bounded discovery sweep (phase 03): find cross-record associations the
+    # per-asset pass may have missed.
     try:
         with session_factory() as s:
             discover_relationships(s, providers)
     except Exception as exc:  # noqa: BLE001 - discovery is best-effort
         log.warning("pipeline.discovery_failed", error=str(exc))
+
+    try:
+        with session_factory() as s:
+            cluster_records(s, providers)
+    except Exception as exc:  # noqa: BLE001 - clustering is best-effort
+        log.warning("pipeline.clustering_failed", error=str(exc))
+
+    try:
+        with session_factory() as s:
+            refine_relationships(s, providers)
+    except Exception as exc:  # noqa: BLE001 - refinement is best-effort
+        log.warning("pipeline.refinement_failed", error=str(exc))
+
+    try:
+        with session_factory() as s:
+            consolidate_insights(s, providers)
+    except Exception as exc:  # noqa: BLE001 - consolidation is best-effort
+        log.warning("pipeline.consolidation_failed", error=str(exc))
 
     log.info(
         "pipeline.completed",
