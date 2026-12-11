@@ -17,14 +17,17 @@
 
 Semantic processor registry. Maps lowercase file extensions (without dot) to
 processor classes and instantiates on demand. Phase 02 registers the concrete
-document/image processors at import time so the production pipeline can analyse
-real files; tests reset _REGISTRY per test and register explicitly.
+document/image processors at import time (phase 05 adds audio/video) so the
+production pipeline can analyse real files; tests reset _REGISTRY per test and
+register explicitly.
 """
 from __future__ import annotations
 
+from mediactl.semantic.processors.audio import AudioProcessor
 from mediactl.semantic.processors.base import SemanticProcessor
 from mediactl.semantic.processors.document import DocxProcessor, PdfProcessor, TextProcessor
 from mediactl.semantic.processors.image import ImageProcessor
+from mediactl.semantic.processors.video import VideoProcessor
 
 # extension (lowercase, no dot) -> processor class.
 _REGISTRY: dict[str, type[SemanticProcessor]] = {}
@@ -66,7 +69,8 @@ def all_processors() -> list[SemanticProcessor]:
     return [cls() for cls in seen]
 
 
-# Phase 02: register the concrete processors so the production pipeline can
-# analyse real files. Tests reset _REGISTRY per test and register explicitly.
-for _cls in (TextProcessor, PdfProcessor, DocxProcessor, ImageProcessor):
+# Phase 02 + phase 05: register the concrete processors so the production
+# pipeline can analyse real files. Tests reset _REGISTRY per test and register
+# explicitly.
+for _cls in (TextProcessor, PdfProcessor, DocxProcessor, ImageProcessor, AudioProcessor, VideoProcessor):
     register(_cls)
