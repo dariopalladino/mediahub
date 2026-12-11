@@ -150,10 +150,17 @@ def refine_relationships(session: Session, providers: Providers) -> dict[str, in
             continue
 
         user_prompt = _build_prompt(edge, source, target)
-        raw_response = providers.llm.complete(
-            "You are a precise relationship refinement assistant that returns JSON only.",
-            user_prompt,
-        )
+
+        try:
+            raw_response = providers.llm.complete(
+                "You are a precise relationship refinement assistant that returns JSON only.",
+                user_prompt,
+            )
+        except Exception as exc:  # noqa: BLE001 - per-item LLM failure means skip
+            log.warning(
+                "refinement_llm_failed", edge_id=edge.id, error=str(exc)
+            )
+            continue
 
         try:
             decision = RefinementDecision.model_validate_json(raw_response)

@@ -41,7 +41,7 @@ from mediactl.semantic.models import (
     Relationship,
 )
 from mediactl.semantic.providers import Providers
-from mediactl.semantic.providers.base import EmbeddingModel, LanguageModel
+from mediactl.semantic.providers.base import EmbeddingModel, LanguageModel, ProviderError
 from mediactl.semantic.refinement import MAX_REFINE_PER_SWEEP, refine_relationships
 
 DIM = 8
@@ -59,6 +59,29 @@ class FakeLLM(LanguageModel):
     def complete(self, system: str, user: str) -> str:
         self.calls.append((system, user))
         if "relationship refinement assistant" in system:
+            return self.response
+        return "{}"
+
+
+class FlakyLLM(LanguageModel):
+    """LanguageModel fake that raises ProviderError on its FIRST refinement call.
+
+    Mirrors FakeLLM's branching but fails once (simulating a transient backend
+    error mid-sweep) and returns valid confirm JSON on every later refinement
+    call. Used to prove a per-item LLM failure does not abort the sweep.
+    """
+
+    name = "flaky-llm"
+
+    def __init__(self, response: str) -> None:
+        self.response = response
+        self.calls: list[tuple[str, str]] = []
+
+    def complete(self, system: str, user: str) -> str:
+        self.calls.append((system, user))
+        if "relationship refinement assistant" in system:
+            if len(self.calls) == 1:
+                raise ProviderError("simulated backend failure")
             return self.response
         return "{}"
 
@@ -289,3 +312,34 @@ def test_refine_skips_missing_or_stale_endpoints(tmp_path: Path) -> None:
         assert _get_edge(session, stale_edge_id).status == "proposed"
     # Neither edge reached the LLM.
     assert len(providers.llm.calls) == 0
+
+
+def test_refine_llm_failure_does_not_abort_sweep(db: None) -> None:
+    """A ProviderError from the LLM on one edge must not abort the rest of the sweep.
+
+    The first refinement call raises; later calls return valid confirm JSON.
+    The sweep must continue past the failed item and confirm a later edge —
+    proving per-item LLM failure is contained (the "it never raises" contract).
+    """
+    llm = FlakyLLM(json.dumps({"decision": "confirm", "reason": "r"}))
+    providers = Providers(
+        llm=llm, vision=None, embedding=FakeEmbedding(), transcription=None
+    )
+
+    with get_session() as session:
+        a = _add_record(session, 1)
+        b = _add_record(session, 2)
+        c = _add_record(session, 3)
+        # Two proposed edges; the first (lowest id) hits the failing LLM call.
+        _add_edge(session, a.id, b.id)
+        edge2 = _add_edge(session, a.id, c.id)
+
+    # No exception may propagate out of the sweep.
+    with get_session() as session:
+        result = refine_relationships(session, providers)
+
+    # The sweep continued past the failed item: a later edge was confirmed.
+    assert result["confirmed"] >= 1
+    with get_session() as session:
+        # The later edge (edge2) ended up confirmed, proving continuation.
+        assert _get_edge(session, edge2).status == "confirmed"

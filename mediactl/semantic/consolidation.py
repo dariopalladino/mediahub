@@ -179,11 +179,18 @@ def consolidate_insights(session: Session, providers: Providers) -> int:
             continue
 
         user_prompt = _build_insight_prompt(cluster, records)
-        raw_response = providers.llm.complete(
-            "You are a precise knowledge consolidation assistant.\n"
-            "Respond with JSON only.",
-            user_prompt,
-        )
+
+        try:
+            raw_response = providers.llm.complete(
+                "You are a precise knowledge consolidation assistant.\n"
+                "Respond with JSON only.",
+                user_prompt,
+            )
+        except Exception as exc:  # noqa: BLE001 - per-item LLM failure means skip
+            log.warning(
+                "consolidation_llm_failed", cluster_id=cluster.id, error=str(exc)
+            )
+            continue
 
         try:
             insight = ConsolidationInsight.model_validate_json(raw_response)

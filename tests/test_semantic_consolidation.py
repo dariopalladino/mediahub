@@ -46,7 +46,7 @@ from mediactl.semantic.models import (
     SemanticAssetState,
 )
 from mediactl.semantic.providers import Providers
-from mediactl.semantic.providers.base import EmbeddingModel, LanguageModel
+from mediactl.semantic.providers.base import EmbeddingModel, LanguageModel, ProviderError
 
 DIM = 8
 
@@ -63,6 +63,29 @@ class FakeLLM(LanguageModel):
     def complete(self, system: str, user: str) -> str:
         self.calls.append((system, user))
         if "knowledge consolidation assistant" in system:
+            return self.response
+        return "{}"
+
+
+class FlakyLLM(LanguageModel):
+    """LanguageModel fake that raises ProviderError on its FIRST consolidation call.
+
+    Mirrors FakeLLM's branching but fails once (simulating a transient backend
+    error mid-sweep) and returns valid insight JSON on every later consolidation
+    call. Used to prove a per-item LLM failure does not abort the sweep.
+    """
+
+    name = "flaky-llm"
+
+    def __init__(self, response: str) -> None:
+        self.response = response
+        self.calls: list[tuple[str, str]] = []
+
+    def complete(self, system: str, user: str) -> str:
+        self.calls.append((system, user))
+        if "knowledge consolidation assistant" in system:
+            if len(self.calls) == 1:
+                raise ProviderError("simulated backend failure")
             return self.response
         return "{}"
 
@@ -338,3 +361,35 @@ def test_insight_invalid_json_leaves_none(db: None) -> None:
         cluster = _get_cluster(session, cluster_id)
     assert cluster.insight is None
     assert cluster.insight_confidence is None
+
+
+def test_insight_llm_failure_does_not_abort_sweep(db: None) -> None:
+    """A ProviderError from the LLM on one cluster must not abort the rest of the sweep.
+
+    The first consolidation call raises; later calls return valid insight JSON.
+    The sweep must continue past the failed cluster and synthesize an insight for
+    a later one — proving per-item LLM failure is contained ("it never raises").
+    """
+    llm = FlakyLLM(json.dumps({"insight": "i", "confidence": 0.9}))
+    providers = Providers(
+        llm=llm, vision=None, embedding=FakeEmbedding(), transcription=None
+    )
+
+    with get_session() as session:
+        a = _add_record(session, 1)
+        b = _add_record(session, 2)
+        c = _add_record(session, 3)
+        d = _add_record(session, 4)
+        # Two insight-less clusters; the first (lowest id) hits the failing call.
+        _add_cluster(session, [a.id, b.id])
+        cluster2 = _add_cluster(session, [c.id, d.id])
+
+    # No exception may propagate out of the sweep.
+    with get_session() as session:
+        count = consolidate_insights(session, providers)
+
+    # The sweep continued past the failed cluster: a later one got an insight.
+    assert count >= 1
+    with get_session() as session:
+        # The later cluster (cluster2) has a non-None insight, proving continuation.
+        assert _get_cluster(session, cluster2).insight is not None
