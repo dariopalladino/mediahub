@@ -76,6 +76,7 @@ def _add_record(
     topics: list[str] | None,
     entities_json: str | None,
     processed_at: str,
+    status: str = "done",
 ) -> int:
     """Insert a KnowledgeRecord and return its id."""
     rec = KnowledgeRecord(
@@ -90,7 +91,7 @@ def _add_record(
         locations_json=None,
         model_name="fake",
         processor_version=None,
-        status="done",
+        status=status,
         processed_at=processed_at,
     )
     session.add(rec)
@@ -263,3 +264,54 @@ def test_export_counts_orphaned_never_deletes(db: None, vault: Path) -> None:
     # The orphan is counted but left on disk — never deleted.
     assert orphan.exists()
     assert orphan.read_text(encoding="utf-8") == "orphaned note\n"
+
+
+def test_export_related_excludes_rejected_and_stale(tmp_path: Path, vault: Path) -> None:
+    """A note's Related links exclude rejected edges and stale-endpoint edges.
+
+    Record A has (a) a REJECTED edge to B and (b) a confirmed edge to STALE C.
+    Neither is active, so A's exported note must wikilink neither B nor C.
+    """
+    from mediactl.semantic import export
+
+    init_db(tmp_path / "test.db", embedding_dimension=DIM)
+    with get_session() as session:
+        a = _add_record(
+            session, "kn_aaa", "a" * 64, title="Record A", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-01T00:00:00+00:00",
+        )
+        b = _add_record(
+            session, "kn_bbb", "b" * 64, title="Record B", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-02T00:00:00+00:00",
+        )
+        c = _add_record(
+            session, "kn_ccc", "c" * 64, title="Record C", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-03T00:00:00+00:00", status="stale",
+        )
+        # A->B rejected; A->C confirmed but C is stale. Neither edge is active.
+        session.add(
+            Relationship(
+                source_record_id=a, target_record_id=b, type="same_topic",
+                justification="Rejected.", confidence=0.8, status="rejected",
+                created_at="2026-01-03T00:00:00+00:00",
+            )
+        )
+        session.add(
+            Relationship(
+                source_record_id=a, target_record_id=c, type="same_topic",
+                justification="Confirmed.", confidence=0.8, status="confirmed",
+                created_at="2026-01-03T00:00:00+00:00",
+            )
+        )
+        session.commit()
+
+    with get_session() as session:
+        export.export_vault(session, vault)
+
+    note = (vault / "mediahub-knowledge" / "notes" / "kn_aaa.md").read_text(encoding="utf-8")
+    # Neither the rejected endpoint (B) nor the stale endpoint (C) is wikilinked.
+    assert "[[kn_bbb]]" not in note
+    assert "[[kn_ccc]]" not in note

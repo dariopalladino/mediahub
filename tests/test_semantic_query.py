@@ -76,6 +76,7 @@ def _add_record(
     topics: list[str] | None,
     entities_json: str | None,
     processed_at: str,
+    status: str = "done",
 ) -> int:
     """Insert a KnowledgeRecord and return its id."""
     rec = KnowledgeRecord(
@@ -90,7 +91,7 @@ def _add_record(
         locations_json=None,
         model_name="fake",
         processor_version=None,
-        status="done",
+        status=status,
         processed_at=processed_at,
     )
     session.add(rec)
@@ -259,3 +260,112 @@ def test_files_for_records_maps_and_empty(db: None, seeded: dict[str, int]) -> N
     assert set(mapping) == {seeded["a"], seeded["c"]}
     assert [f["path"] for f in mapping[seeded["a"]]] == ["/tmp/a.txt"]
     assert mapping[seeded["c"]] == []
+
+
+def test_get_related_files_excludes_rejected_edge(db: None) -> None:
+    """A rejected edge between two records is NOT surfaced by get_related_files."""
+    from mediactl.semantic import query
+
+    with get_session() as session:
+        a = _add_record(
+            session, "kn_aaa", "a" * 64, title="Record A", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-01T00:00:00+00:00",
+        )
+        b = _add_record(
+            session, "kn_bbb", "b" * 64, title="Record B", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-02T00:00:00+00:00",
+        )
+        session.add(
+            Relationship(
+                source_record_id=a, target_record_id=b, type="same_topic",
+                justification="Rejected by refinement.", confidence=0.8,
+                status="rejected", created_at="2026-01-03T00:00:00+00:00",
+            )
+        )
+        session.commit()
+
+    with get_session() as session:
+        a_rels = query.get_related_files(session, "kn_aaa")
+        b_rels = query.get_related_files(session, "kn_bbb")
+
+    # The rejected edge is not active: neither endpoint sees the other.
+    assert a_rels == []
+    assert b_rels == []
+
+
+def test_get_related_files_excludes_stale_endpoint(db: None) -> None:
+    """An edge from a record to a STALE record is NOT surfaced by get_related_files."""
+    from mediactl.semantic import query
+
+    with get_session() as session:
+        a = _add_record(
+            session, "kn_aaa", "a" * 64, title="Record A", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-01T00:00:00+00:00",
+        )
+        b = _add_record(
+            session, "kn_bbb", "b" * 64, title="Record B", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-02T00:00:00+00:00", status="stale",
+        )
+        session.add(
+            Relationship(
+                source_record_id=a, target_record_id=b, type="same_topic",
+                justification="Confirmed.", confidence=0.8, status="confirmed",
+                created_at="2026-01-03T00:00:00+00:00",
+            )
+        )
+        session.commit()
+
+    with get_session() as session:
+        a_rels = query.get_related_files(session, "kn_aaa")
+
+    # The other endpoint (B) is stale: the edge is not active, so A sees nothing.
+    assert a_rels == []
+
+
+def test_traverse_graph_excludes_rejected_and_stale(db: None) -> None:
+    """traverse_knowledge_graph skips rejected edges and stale-endpoint edges."""
+    from mediactl.semantic import query
+
+    with get_session() as session:
+        a = _add_record(
+            session, "kn_aaa", "a" * 64, title="Record A", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-01T00:00:00+00:00",
+        )
+        b = _add_record(
+            session, "kn_bbb", "b" * 64, title="Record B", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-02T00:00:00+00:00",
+        )
+        c = _add_record(
+            session, "kn_ccc", "c" * 64, title="Record C", summary="s.",
+            topics=["project"], entities_json=None,
+            processed_at="2026-01-03T00:00:00+00:00", status="stale",
+        )
+        # A->B rejected, A->C confirmed but C is stale: neither edge is active.
+        session.add(
+            Relationship(
+                source_record_id=a, target_record_id=b, type="same_topic",
+                justification="Rejected.", confidence=0.8, status="rejected",
+                created_at="2026-01-03T00:00:00+00:00",
+            )
+        )
+        session.add(
+            Relationship(
+                source_record_id=a, target_record_id=c, type="same_topic",
+                justification="Confirmed.", confidence=0.8, status="confirmed",
+                created_at="2026-01-03T00:00:00+00:00",
+            )
+        )
+        session.commit()
+
+    with get_session() as session:
+        graph = query.traverse_knowledge_graph(session, "kn_aaa", depth=1)
+
+    # Only the start node remains; both edges are inactive.
+    assert {n["knowledge_id"] for n in graph["nodes"]} == {"kn_aaa"}
+    assert graph["edges"] == []

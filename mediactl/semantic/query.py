@@ -164,7 +164,8 @@ def get_related_files(session: Session, knowledge_id: str) -> list[dict]:
     edges = session.exec(
         select(Relationship).where(
             (Relationship.source_record_id == rec.id)
-            | (Relationship.target_record_id == rec.id)
+            | (Relationship.target_record_id == rec.id),
+            Relationship.status != "rejected",
         )
     ).all()
 
@@ -181,7 +182,10 @@ def get_related_files(session: Session, knowledge_id: str) -> list[dict]:
     for e in edges:
         other_id = e.target_record_id if e.source_record_id == rec.id else e.source_record_id
         other = others.get(other_id)
-        if other is None or other.knowledge_id in seen:
+        # An edge is active only if its status is not rejected AND the other
+        # endpoint's record is not stale (phase-05: refinement rejections and
+        # sync_staleness make both occur). Skip otherwise.
+        if other is None or other.status == "stale" or other.knowledge_id in seen:
             continue
         seen.add(other.knowledge_id)
         result.append({
@@ -262,8 +266,9 @@ def traverse_knowledge_graph(
     if rec is None:
         return {"nodes": [], "edges": []}
 
-    # Load all edges once; adjacency is undirected (either direction).
-    edges = session.exec(select(Relationship)).all()
+    # Load all edges once; adjacency is undirected (either direction). Rejected
+    # edges are never active, so they are excluded up front.
+    edges = [e for e in session.exec(select(Relationship)).all() if e.status != "rejected"]
     adjacency: dict[int, list[Relationship]] = {}
     for e in edges:
         adjacency.setdefault(e.source_record_id, []).append(e)
@@ -283,6 +288,11 @@ def traverse_knowledge_graph(
                 other = (
                     e.target_record_id if e.source_record_id == node_id else e.source_record_id
                 )
+                other_rec = records.get(other)
+                # An edge is active only if the other endpoint's record is not
+                # stale (phase-05: sync_staleness marks records stale). Skip it.
+                if other_rec is not None and other_rec.status == "stale":
+                    continue
                 seen_edges.add(e.id)
                 if other not in visited:
                     visited.add(other)

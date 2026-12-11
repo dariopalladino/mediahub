@@ -105,7 +105,8 @@ def _related_ids(session: Session, record_id: int) -> list[str]:
     edges = session.exec(
         select(Relationship).where(
             (Relationship.source_record_id == record_id)
-            | (Relationship.target_record_id == record_id)
+            | (Relationship.target_record_id == record_id),
+            Relationship.status != "rejected",
         )
     ).all()
     other_ids = [
@@ -120,9 +121,12 @@ def _related_ids(session: Session, record_id: int) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
     for r in others:
-        if r.knowledge_id not in seen:
-            seen.add(r.knowledge_id)
-            result.append(r.knowledge_id)
+        # An edge is active only if the other endpoint's record is not stale
+        # (phase-05: sync_staleness marks records stale). Skip otherwise.
+        if r.status == "stale" or r.knowledge_id in seen:
+            continue
+        seen.add(r.knowledge_id)
+        result.append(r.knowledge_id)
     return sorted(result)
 
 
