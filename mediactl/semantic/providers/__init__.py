@@ -85,6 +85,10 @@ def build_providers(cfg: Config) -> Providers:
         raise ConfigError(
             "Semantic module is disabled. Set semantic.enabled: true in config.yaml to use it."
         )
+    if not sem.base_url:
+        raise ConfigError("Configuration error: semantic.base_url is required.")
+    if not sem.api_key:
+        raise ConfigError("Configuration error: semantic.api_key is required.")
     if not sem.llm_model:
         raise ConfigError("Configuration error: semantic.llm_model is required.")
     if not sem.embedding_model:
@@ -94,6 +98,8 @@ def build_providers(cfg: Config) -> Providers:
 
     provider = LiteLLMProvider(
         base_url=sem.base_url,
+        api_key=sem.api_key,
+        ca_bundle=sem.ca_bundle,
         llm_model=sem.llm_model,
         vision_model=sem.vision_model or None,
         embedding_model=sem.embedding_model,

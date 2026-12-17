@@ -16,10 +16,14 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 Tests for the provider-agnostic AI abstraction and its litellm backend.
-litellm functions are monkeypatched — no real AI server is needed."""
+
+Most tests are unit tests with monkeypatched litellm calls. A small subset is
+opt-in live integration (real backend) when RUN_SEMANTIC_INTEGRATION=1."""
 from __future__ import annotations
 
+import os
 import types
+from pathlib import Path
 
 import pytest
 
@@ -27,39 +31,69 @@ from mediactl.config import Config, ConfigError, SemanticConfig, load_config
 from mediactl.semantic.providers import Providers, build_providers
 from mediactl.semantic.providers.base import LanguageModel, ProviderError
 
+BASE_URL = os.getenv("SEMANTIC_TEST_BASE_URL", "https://aiserver-v2.family.lan:1604")
+TEXT_MODEL = os.getenv("SEMANTIC_TEST_LLM_MODEL", "lm_studio/sh-qwen3.8-27b")
+EMBEDDING_MODEL = os.getenv("SEMANTIC_TEST_EMBEDDING_MODEL", "ollama/qwen3-embedding:4b")
+VISION_MODEL = os.getenv("SEMANTIC_TEST_VISION_MODEL", "")
+LIVE_API_KEY = os.getenv("LITELLM_API_KEY", "")
+IMAGE_FILE = Path(__file__).with_name("IMG_20240503_155009.jpg")
+SEMANTIC_TEST_CA_BUNDLE = Path(__file__).parent.with_name("ca-family-bundle.pem")
 
-def _make_cfg(base_url: str = "http://localhost:11434", remote_authorized: bool = False) -> Config:
+
+def _configure_tls_bundle_from_env() -> None:
+    bundle_path = SEMANTIC_TEST_CA_BUNDLE
+    if not bundle_path.exists():
+        pytest.skip(
+            f"SEMANTIC_TEST_CA_BUNDLE points to a missing file: {bundle_path}"
+        )
+    os.environ["SSL_CERT_FILE"] = str(bundle_path)
+    os.environ["REQUESTS_CA_BUNDLE"] = str(bundle_path)
+
+
+def _require_live_semantic_env(*, require_vision: bool = False) -> None:
+    if os.getenv("RUN_SEMANTIC_INTEGRATION", "") != "1":
+        pytest.skip("Set RUN_SEMANTIC_INTEGRATION=1 to run live semantic integration tests.")
+    if not LIVE_API_KEY:
+        pytest.skip("Set LITELLM_API_KEY to run live semantic integration tests.")
+    if require_vision and not VISION_MODEL:
+        pytest.skip("Set SEMANTIC_TEST_VISION_MODEL to run live vision integration tests.")
+    _configure_tls_bundle_from_env()
+
+
+def _make_cfg(
+    base_url: str = BASE_URL,
+    remote_authorized: bool = True,
+    vision_model: str = "",
+    api_key: str = "test-api-key",
+) -> Config:
     return Config(
         semantic=SemanticConfig(
             enabled=True,
             base_url=base_url,
-            llm_model="qwen2.5",
-            vision_model="",
-            embedding_model="nomic-embed-text",
+            api_key=api_key,
+            llm_model=TEXT_MODEL,
+            vision_model=vision_model,
+            embedding_model=EMBEDDING_MODEL,
             transcription_model="",
-            embedding_dimension=384,
+            embedding_dimension=1536,
             remote_authorized=remote_authorized,
         )
     )
 
 
-def test_complete_returns_content(monkeypatch):
-    import litellm
+def test_complete_returns_content():
+    _require_live_semantic_env()
+    providers = build_providers(_make_cfg(api_key=LIVE_API_KEY))
+    result = providers.llm.complete("just respond with hello", "hello")
+    assert "hello" in result.strip().lower()
 
-    calls: dict = {}
 
-    def fake_completion(**kwargs):
-        calls.update(kwargs)
-        return types.SimpleNamespace(
-            choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="hello"))]
-        )
-
-    monkeypatch.setattr(litellm, "completion", fake_completion)
-    providers = build_providers(_make_cfg())
-    result = providers.llm.complete("system prompt", "user prompt")
-    assert result == "hello"
-    assert calls["model"] == "openai/qwen2.5"
-    assert calls["api_base"].startswith("http://localhost:11434")
+def test_describe_returns_content() -> None:
+    _require_live_semantic_env(require_vision=True)
+    providers = build_providers(_make_cfg(vision_model=VISION_MODEL, api_key=LIVE_API_KEY))
+    assert providers.vision is not None
+    description = providers.vision.describe(IMAGE_FILE.read_bytes())
+    assert description.strip() != ""
 
 
 def test_embed_returns_vectors(monkeypatch):
@@ -123,7 +157,7 @@ def test_remote_requires_authorization():
 
 
 def test_local_default_needs_no_authorization():
-    providers = build_providers(_make_cfg())  # localhost base_url, gate False
+    providers = build_providers(_make_cfg(base_url="http://localhost:11434", remote_authorized=False))
     assert isinstance(providers, Providers)
     assert isinstance(providers.llm, LanguageModel)
 

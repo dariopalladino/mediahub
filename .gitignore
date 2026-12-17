@@ -44,6 +44,17 @@ config.yaml
 .env
 web/dist/
 web/node_modules/
+web/.claude
+web/package-lock.json
+web/tsconfig.app.*
+
+tests/IMG*
 
 # macOS
 .DS_Store
+
+/data
+/docs
+
+ca-family-bundle.pem
+caddy-ca.pem

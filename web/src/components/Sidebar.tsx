@@ -31,13 +31,13 @@ export function Sidebar({ open, onClose }: Props) {
           open ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div className="flex h-16 items-center gap-2.5 border-b border-hairline px-5">
+        <div className="flex h-32 items-center gap-2.5 border-b border-hairline px-5">
           <span className="text-s1">
-            <IconLogo width={26} height={26} />
+            <IconLogo className="logo-container" width={96} height={96} />
           </span>
           <div className="leading-tight">
             <div className="text-[15px] font-semibold tracking-tight text-ink">MediaHub</div>
-            <div className="text-[11px] text-muted">media index dashboard</div>
+            <div className="text-[11px] text-muted">CRM</div>
           </div>
         </div>
 

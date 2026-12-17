@@ -34,7 +34,7 @@ from mediactl.semantic.models import (
     Relationship,
 )
 from mediactl.semantic.providers.base import LanguageModel
-from mediactl.semantic.schemas import parse_relationship_proposals
+from mediactl.semantic.schemas import extract_json_payload, parse_relationship_proposals
 from mediactl.semantic.search import Candidate, retrieve_candidates
 
 
@@ -148,7 +148,7 @@ def validate_relationships(
     )
 
     try:
-        raw = json.loads(raw_response)
+        raw = extract_json_payload(raw_response)
     except (json.JSONDecodeError, TypeError):
         return []
     if not isinstance(raw, list):

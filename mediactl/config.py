@@ -95,6 +95,8 @@ class SemanticConfig:
 
     enabled: bool = False
     base_url: str = "http://localhost:11434"  # Ollama / any OpenAI-compatible endpoint
+    api_key: str = ""            # API key for the semantic server
+    ca_bundle: str = ""          # optional CA bundle for HTTPS semantic servers
     llm_model: str = ""          # e.g. "qwen2.5"
     vision_model: str = ""       # empty = no image description
     embedding_model: str = ""    # e.g. "nomic-embed-text"
@@ -233,11 +235,16 @@ def load_config(config_path: Path) -> Config:
         semantic=SemanticConfig(
             enabled=semantic_raw.get("enabled", False),
             base_url=semantic_raw.get("base_url", "http://localhost:11434"),
+            api_key=semantic_raw.get("api_key", ""),
+            ca_bundle=semantic_raw.get("ca_bundle", ""),
             llm_model=semantic_raw.get("llm_model", ""),
             vision_model=semantic_raw.get("vision_model", ""),
             embedding_model=semantic_raw.get("embedding_model", ""),
             transcription_model=semantic_raw.get("transcription_model", ""),
-            embedding_dimension=semantic_raw.get("embedding_dimension", 384),
+            embedding_dimension=semantic_raw.get(
+                "embedding_dimension",
+                semantic_raw.get("dimension", 384),
+            ),
             remote_authorized=semantic_raw.get("remote_authorized", False),
             top_k=semantic_raw.get("top_k", 10),
             similarity_threshold=semantic_raw.get("similarity_threshold", 0.5),

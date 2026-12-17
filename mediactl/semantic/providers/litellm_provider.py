@@ -26,9 +26,12 @@ tests can monkeypatch them; no client objects to inject.
 from __future__ import annotations
 
 import base64
+import os
+from io import BytesIO
 from pathlib import Path
 
 import litellm
+from PIL import Image, ImageOps
 
 from mediactl.semantic.providers.base import (
     EmbeddingModel,
@@ -52,6 +55,26 @@ def _sniff_image_mime(image_bytes: bytes) -> str:
     return "image/jpeg"
 
 
+def _prepare_vision_image(image_bytes: bytes) -> bytes:
+    """Normalize large images before sending them to a vision endpoint."""
+    try:
+        with Image.open(BytesIO(image_bytes)) as image:
+            image.load()
+            image = ImageOps.exif_transpose(image)
+            if (
+                image.width <= 2048
+                and image.height <= 2048
+                and len(image_bytes) <= 2 * 1024 * 1024
+            ):
+                return image_bytes
+            image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+            output = BytesIO()
+            image.convert("RGB").save(output, format="JPEG", quality=85, optimize=True)
+            return output.getvalue()
+    except Exception:
+        return image_bytes
+
+
 class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionModel):
     """Implements all four model ABCs on litellm against one base_url."""
 
@@ -63,15 +86,27 @@ class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionM
         vision_model: str | None = None,
         transcription_model: str | None = None,
         dimension: int = 384,
+        api_key: str | None = None,
+        ca_bundle: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        # Ollama's OpenAI-compatible API lives at <base_url>/v1; other
-        # OpenAI-compatible servers accept the same path.
-        self.api_base = f"{self.base_url}/v1"
+        # Some deployments already configure <base_url>/v1; do not append it twice.
+        self.api_base = (
+            self.base_url
+            if self.base_url.lower().endswith("/v1")
+            else f"{self.base_url}/v1"
+        )
         self.llm_model = llm_model
         self.vision_model = vision_model
         self.embedding_model = embedding_model
         self.transcription_model = transcription_model
+        self.api_key = api_key
+        if ca_bundle:
+            bundle = Path(ca_bundle).expanduser()
+            if not bundle.is_file():
+                raise ProviderError(f"Semantic CA bundle not found: {bundle}")
+            os.environ["SSL_CERT_FILE"] = str(bundle)
+            os.environ["REQUESTS_CA_BUNDLE"] = str(bundle)
         # ABC attributes
         self.name = llm_model
         self.dimension = dimension
@@ -79,12 +114,14 @@ class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionM
     def complete(self, system: str, user: str) -> str:
         try:
             resp = litellm.completion(
-                model=f"openai/{self.llm_model}",
+                model=f"{self.llm_model}",
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
                 api_base=self.api_base,
+                api_key=self.api_key,
+                timeout=120.0,
             )
             # Parse inside the try: a 200 response with an empty/malformed
             # container (e.g. safety refusal) must surface as ProviderError,
@@ -96,10 +133,17 @@ class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionM
     def describe(self, image_bytes: bytes) -> str:
         if not self.vision_model:
             raise ProviderError("No vision model configured (semantic.vision_model is empty).")
-        data_url = f"data:{_sniff_image_mime(image_bytes)};base64,{base64.b64encode(image_bytes).decode('ascii')}"
+        model_id = self.vision_model.lower()
+        if "gpt-image" in model_id or "dall-e" in model_id:
+            raise ProviderError(
+                f"Vision model '{self.vision_model}' is image-generation-only, "
+                "not an image-analysis/vision model."
+            )
+        prepared = _prepare_vision_image(image_bytes)
+        data_url = f"data:{_sniff_image_mime(prepared)};base64,{base64.b64encode(prepared).decode('ascii')}"
         try:
             resp = litellm.completion(
-                model=f"openai/{self.vision_model}",
+                model=f"{self.vision_model}",
                 messages=[
                     {
                         "role": "user",
@@ -110,6 +154,8 @@ class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionM
                     }
                 ],
                 api_base=self.api_base,
+                api_key=self.api_key,
+                timeout=120.0,
             )
             # Parse inside the try: a 200 response with an empty/malformed
             # container (e.g. safety refusal) must surface as ProviderError,
@@ -121,9 +167,11 @@ class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionM
     def embed(self, texts: list[str]) -> list[list[float]]:
         try:
             resp = litellm.embedding(
-                model=f"openai/{self.embedding_model}",
+                model=f"{self.embedding_model}",
                 input=texts,
                 api_base=self.api_base,
+                api_key=self.api_key,
+                timeout=120.0,
             )
             # Parse inside the try: a 200 response with missing/malformed
             # .data/.embedding must surface as ProviderError, not a raw
@@ -143,9 +191,11 @@ class LiteLLMProvider(LanguageModel, VisionModel, EmbeddingModel, TranscriptionM
         try:
             with audio_path.open("rb") as f:
                 resp = litellm.transcription(
-                    model=f"openai/{self.transcription_model}",
+                    model=f"{self.transcription_model}",
                     file=f,
                     api_base=self.api_base,
+                    api_key=self.api_key,
+                    timeout=120.0,
                 )
         except Exception as exc:  # noqa: BLE001 - wrap any backend failure
             raise ProviderError(f"Transcription failed: {exc}") from exc

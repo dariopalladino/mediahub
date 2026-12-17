@@ -30,6 +30,8 @@ are written out explicitly because ``Literal`` needs static members.
 """
 from __future__ import annotations
 
+import json
+import re
 from typing import Literal, get_args
 
 from pydantic import BaseModel, Field
@@ -86,6 +88,34 @@ class RelationshipProposal(BaseModel):
     type: RelationshipType
     justification: str = Field(min_length=1)
     confidence: float = Field(ge=0.0, le=1.0)
+
+
+def extract_json_payload(raw: str) -> object:
+    """Extract a JSON value from provider text, including fenced or chatty output."""
+    text = raw.strip()
+    if not text:
+        raise json.JSONDecodeError("empty response", text, 0)
+
+    fenced = re.search(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.IGNORECASE | re.DOTALL)
+    candidates = [fenced.group(1).strip()] if fenced else [text]
+
+    if fenced is None:
+        for index, character in enumerate(text):
+            if character in "[{":
+                candidates.append(text[index:])
+
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            decoder = json.JSONDecoder()
+            try:
+                value, _ = decoder.raw_decode(candidate)
+                return value
+            except json.JSONDecodeError:
+                continue
+
+    raise json.JSONDecodeError("no valid JSON payload found", text, 0)
 
 
 def parse_analysis(raw: dict) -> KnowledgeAnalysis:

@@ -176,11 +176,86 @@ export const IconUser = (p: P) => (
 );
 
 export const IconLogo = (p: P) => (
-  <svg {...base(p)} strokeWidth={1.5}>
-    <rect x="3" y="4" width="18" height="16" rx="3" />
-    <path d="M9 4v16M15 4v16" />
-    <path d="m9.8 10 3.4 2-3.4 2z" fill="currentColor" stroke="none" />
-  </svg>
+  <svg {...base({ viewBox: "0 0 240 240", ...p })}>
+    <defs>
+      <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#1a1a2e"/>
+        <stop offset="100%" stop-color="#16213e"/>
+      </linearGradient>
+      <linearGradient id="driveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#4fc3f7"/>
+        <stop offset="100%" stop-color="#29b6f6"/>
+      </linearGradient>
+      <linearGradient id="playGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#ff6f00"/>
+        <stop offset="100%" stop-color="#ffa040"/>
+      </linearGradient>
+      <linearGradient id="scanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#4fc3f7" stop-opacity="0"/>
+        <stop offset="50%" stop-color="#4fc3f7" stop-opacity="1"/>
+        <stop offset="100%" stop-color="#4fc3f7" stop-opacity="0"/>
+      </linearGradient>
+      <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+        <feGaussianBlur stdDeviation="3" result="blur"/>
+        <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+      <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+        <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#000" flood-opacity="0.3"/>
+      </filter>
+    </defs>
+
+    <g id="bg" filter="url(#shadow)">
+      <polygon points="120,18 204,63 204,157 120,202 36,157 36,63"
+              fill="url(#bgGrad)" stroke="#4fc3f7" stroke-width="1.5" stroke-opacity="0.4"/>
+      <polygon points="120,28 196,68 196,152 120,192 44,152 44,68"
+              fill="none" stroke="#4fc3f7" stroke-width="0.5" stroke-opacity="0.2"/>
+    </g>
+
+    <g id="drives">
+      <rect className="drive-bar" x="68" y="72" width="104" height="10" rx="5" fill="url(#driveGrad)" opacity="0.6"/>
+      <rect className="drive-bar" x="56" y="108" width="128" height="14" rx="7" fill="url(#driveGrad)" opacity="0.9"/>
+      <rect className="drive-bar" x="68" y="152" width="104" height="10" rx="5" fill="url(#driveGrad)" opacity="0.6"/>
+      <circle cx="74" cy="77" r="2.5" fill="#69f0ae"/>
+      <circle cx="62" cy="115" r="3" fill="#69f0ae"/>
+      <circle cx="74" cy="157" r="2.5" fill="#69f0ae"/>
+    </g>
+
+    <g id="play" filter="url(#glow)">
+      <polygon points="108,104 132,115 108,126" fill="url(#playGrad)"/>
+    </g>
+
+    <g id="orbit">
+      <circle className="node" cx="168" cy="52" r="7" fill="#ff6f00" opacity="0.9"/>
+      <circle cx="168" cy="52" r="3" fill="#fff" opacity="0.7"/>
+      <circle className="node" cx="72" cy="52" r="6" fill="#4fc3f7" opacity="0.9"/>
+      <circle cx="72" cy="52" r="2.5" fill="#fff" opacity="0.7"/>
+      <circle className="node" cx="168" cy="172" r="6" fill="#ab47bc" opacity="0.9"/>
+      <circle cx="168" cy="172" r="2.5" fill="#fff" opacity="0.7"/>
+      <circle className="node" cx="72" cy="172" r="5.5" fill="#69f0ae" opacity="0.9"/>
+      <circle cx="72" cy="172" r="2.5" fill="#fff" opacity="0.7"/>
+      <line x1="168" y1="59" x2="140" y2="72" stroke="#4fc3f7" stroke-width="0.8" opacity="0.3"/>
+      <line x1="72" y1="59" x2="100" y2="72" stroke="#4fc3f7" stroke-width="0.8" opacity="0.3"/>
+      <line x1="168" y1="165" x2="140" y2="158" stroke="#4fc3f7" stroke-width="0.8" opacity="0.3"/>
+      <line x1="72" y1="165" x2="100" y2="158" stroke="#4fc3f7" stroke-width="0.8" opacity="0.3"/>
+    </g>
+
+    <g id="scan">
+      <rect className="scan-line" x="56" y="113" width="128" height="2" rx="1" fill="url(#scanGrad)" opacity="0.8"/>
+    </g>
+
+    {/* <g id="text">
+      <text x="120" y="228" text-anchor="middle"
+            font-family="'Segoe UI', system-ui, -apple-system, sans-serif"
+            font-size="16" font-weight="700" fill="#e0f7fa" letter-spacing="1">
+        Media Hub
+      </text>
+    </g> */}
+  </svg>  
+  // <svg {...base(p)} strokeWidth={1.5}>
+  //   <rect x="3" y="4" width="18" height="16" rx="3" />
+  //   <path d="M9 4v16M15 4v16" />
+  //   <path d="m9.8 10 3.4 2-3.4 2z" fill="currentColor" stroke="none" />
+  // </svg>
 );
 
 export const IconScan = (p: P) => (
