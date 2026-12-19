@@ -5,15 +5,22 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Surfaces & ink — light/dark via CSS vars (see index.css)
+        // Surfaces & ink — crisp red & white light default, charcoal & red dark mode
         surface: "rgb(var(--surface-1) / <alpha-value>)",
         "surface-2": "rgb(var(--surface-2) / <alpha-value>)",
+        "surface-tint": "rgb(var(--surface-tint) / <alpha-value>)",
         page: "rgb(var(--page) / <alpha-value>)",
         ink: "rgb(var(--ink-1) / <alpha-value>)",
         "ink-2": "rgb(var(--ink-2) / <alpha-value>)",
         muted: "rgb(var(--muted) / <alpha-value>)",
         hairline: "rgb(var(--hairline) / <alpha-value>)",
-        // Categorical series (validated palette, light steps)
+
+        // Brand & semantic accents
+        brand: "rgb(var(--brand) / <alpha-value>)",
+        "brand-hover": "rgb(var(--brand-hover) / <alpha-value>)",
+        "brand-soft": "rgb(var(--brand-soft) / <alpha-value>)",
+
+        // Categorical & status tokens (used by charts & badges)
         s1: "rgb(var(--s1) / <alpha-value>)",
         s2: "rgb(var(--s2) / <alpha-value>)",
         s3: "rgb(var(--s3) / <alpha-value>)",
@@ -24,7 +31,27 @@ export default {
         s8: "rgb(var(--s8) / <alpha-value>)",
       },
       fontFamily: {
-        sans: ["system-ui", "-apple-system", "Segoe UI", "sans-serif"],
+        sans: [
+          "Inter",
+          "ui-sans-serif",
+          "system-ui",
+          "-apple-system",
+          "Segoe UI",
+          "Roboto",
+          "sans-serif",
+        ],
+        mono: [
+          "ui-monospace",
+          "SFMono-Regular",
+          "Menlo",
+          "Monaco",
+          "Consolas",
+          "monospace",
+        ],
+      },
+      boxShadow: {
+        card: "0 1px 2px 0 rgb(15 15 16 / 0.04), 0 1px 3px 0 rgb(15 15 16 / 0.03)",
+        elevated: "0 10px 30px -10px rgb(15 15 16 / 0.14), 0 4px 10px -4px rgb(15 15 16 / 0.06)",
       },
     },
   },

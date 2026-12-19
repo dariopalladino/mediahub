@@ -10,29 +10,26 @@ import { Operations } from "./pages/Operations";
 import { Knowledge } from "./pages/Knowledge";
 
 function Shell() {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
 
-  // Close the mobile drawer on navigation.
-  function closeMenu() {
-    setMenuOpen(false);
-  }
-
   return (
-    <div className="flex h-full">
-      <Sidebar open={menuOpen} onClose={closeMenu} />
+    <div className="flex h-dvh overflow-hidden bg-page text-ink">
+      <Sidebar mobileOpen={mobileOpen} onCloseMobile={() => setMobileOpen(false)} />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Header onMenu={() => setMenuOpen(true)} />
-        <main key={location.pathname} className="flex-1 overflow-y-auto p-4 sm:p-6">
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/files" element={<Files />} />
-            <Route path="/activity" element={<Activity />} />
-            <Route path="/operations" element={<Operations />} />
-            <Route path="/knowledge" element={<Knowledge />} />
-            <Route path="*" element={<Dashboard />} />
-          </Routes>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <Header mobileOpen={mobileOpen} onOpenMobile={() => setMobileOpen(true)} />
+        <main key={location.pathname} className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
+          <div className="mx-auto max-w-7xl">
+            <Routes>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/files" element={<Files />} />
+              <Route path="/activity" element={<Activity />} />
+              <Route path="/operations" element={<Operations />} />
+              <Route path="/knowledge" element={<Knowledge />} />
+              <Route path="*" element={<Dashboard />} />
+            </Routes>
+          </div>
         </main>
       </div>
     </div>
@@ -42,7 +39,6 @@ function Shell() {
 export default function App() {
   return (
     <ThemeProvider>
-      {/* HashRouter so the built app works from any static host without rewrites. */}
       <HashRouter>
         <Shell />
       </HashRouter>

@@ -5,7 +5,7 @@ import type { ActivityItem } from "../api";
 import { formatNumber, formatRelative } from "../format";
 
 interface Props {
-  items: ActivityItem[]; // most recent first (as returned by /api/activity)
+  items: ActivityItem[];
 }
 
 interface Point {
@@ -14,12 +14,10 @@ interface Point {
   updated: number;
 }
 
-/** Change-over-time: files scanned per run, oldest → newest. Single hue area. */
 export function ScanTrendChart({ items }: Props) {
   const c = useChartColors();
 
   const points: Point[] = useMemo(() => {
-    // Reverse to chronological order for a left→right time axis.
     return [...items]
       .reverse()
       .map((it) => ({
@@ -30,17 +28,19 @@ export function ScanTrendChart({ items }: Props) {
   }, [items]);
 
   if (points.length === 0) {
-    return <Empty />;
+    return (
+      <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-hairline text-sm text-muted">
+        No scan history yet
+      </div>
+    );
   }
 
-  const gid = "scanTrendFill";
-
   return (
-    <div style={{ height: 240 }}>
+    <div style={{ height: 220 }}>
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart data={points} margin={{ left: 4, right: 12, top: 8, bottom: 0 }}>
           <defs>
-            <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id="scanTrendRed" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={c.s1} stopOpacity={0.28} />
               <stop offset="100%" stopColor={c.s1} stopOpacity={0.02} />
             </linearGradient>
@@ -56,29 +56,33 @@ export function ScanTrendChart({ items }: Props) {
           <YAxis
             tickLine={false}
             axisLine={false}
-            width={48}
+            width={44}
             tick={{ fill: c.muted, fontSize: 11 }}
             tickFormatter={(v) => formatNumber(Number(v))}
           />
           <Tooltip
-            contentStyle={{ background: c.surface, border: `1px solid ${c.hairline}`, borderRadius: 8, fontSize: 12 }}
-            labelStyle={{ color: c.ink1, fontWeight: 600 }}
-            formatter={(value, name) => [formatNumber(Number(value)), name === "scanned" ? "files scanned" : "files updated"]}
+            contentStyle={{
+              background: c.surface,
+              border: `1px solid ${c.hairline}`,
+              borderRadius: 12,
+              fontSize: 12,
+            }}
+            labelStyle={{ color: c.ink1, fontWeight: 700 }}
+            formatter={(value, name) => [
+              formatNumber(Number(value)),
+              name === "scanned" ? "files scanned" : "files updated",
+            ]}
           />
           <Area
             type="monotone"
             dataKey="scanned"
             stroke={c.s1}
-            strokeWidth={2}
-            fill={`url(#${gid})`}
+            strokeWidth={2.2}
+            fill="url(#scanTrendRed)"
             isAnimationActive={false}
           />
         </AreaChart>
       </ResponsiveContainer>
     </div>
   );
-}
-
-function Empty() {
-  return <div className="flex h-60 items-center justify-center text-sm text-muted">No scan history yet</div>;
 }
