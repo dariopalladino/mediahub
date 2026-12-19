@@ -6,6 +6,11 @@ services:
     image: mediahub:latest
     container_name: mediahub
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     ports:
       # Dashboard + API on one port. Override the host port with MEDIAHUB_PORT.
       - "${MEDIAHUB_PORT:-8000}:8000"
@@ -36,7 +41,9 @@ services:
     volumes:
       # The index, read/write. Set MEDIAHUB_DB_DIR in .env (see .env.example).
       - ${MEDIAHUB_DB_DIR:-./data}:/data
-
+      - ./config.yaml:/data/config.yaml
+      # Trust bundle for HTTPS semantic/OpenAI-compatible endpoints.
+      - ./ca-family-bundle.pem:/data/ca-family-bundle.pem:ro
       # Optional: mount a local media library to scan when not using SMB.
       # Uncomment this line AND set MEDIAHUB_LOCAL_PATH=/media above:
-      #   - ${MEDIAHUB_MEDIA_DIR:-./media}:/media:ro
+      - ${MEDIAHUB_MEDIA_DIR:-/Users/dario/Documents}:/media:ro

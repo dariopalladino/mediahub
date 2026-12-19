@@ -3,59 +3,61 @@
 @tailwind utilities;
 
 /*
-  Design tokens — light is the default (:root), dark is selected via .dark on <html>.
-  Values are RGB triplets so Tailwind's `rgb(var(--x) / <alpha-value>)` can apply
-  opacity. Categorical s1..s8 is the validated palette (see dataviz skill); text
-  always wears ink tokens, never a series color.
+  MediaHub Red & White Design Tokens
+  Light mode (default): crisp white surfaces, warm-neutral hairlines, crimson/scarlet red primary.
+  Dark mode (.dark on <html>): deep charcoal surfaces with vibrant red accents.
 */
 :root {
-  --page: 249 249 247;
-  --surface-1: 252 252 251;
-  --surface-2: 243 243 240;
+  --page: 250 250 250;          /* #FAFAFA off-white canvas */
+  --surface-1: 255 255 255;     /* #FFFFFF pure white cards */
+  --surface-2: 244 244 245;     /* #F4F4F5 subtle recessed wells */
+  --surface-tint: 254 242 242;  /* #FEF2F2 soft red highlight */
 
-  --ink-1: 11 11 11;
-  --ink-2: 82 81 78;
-  --muted: 137 135 129;
-  --hairline: 225 224 217;
+  --ink-1: 24 24 27;            /* #18181B primary ink */
+  --ink-2: 63 63 70;            /* #3F3F46 secondary ink */
+  --muted: 113 113 122;         /* #71717A accessible muted ink */
+  --hairline: 228 228 231;      /* #E4E4E7 crisp 1px borders */
 
-  /* Categorical series — light steps */
-  --s1: 42 120 214;   /* blue */
-  --s2: 235 104 52;   /* orange */
-  --s3: 27 175 122;   /* aqua */
-  --s4: 237 161 0;    /* yellow */
-  --s5: 232 123 164;  /* magenta */
-  --s6: 0 131 0;      /* green */
-  --s7: 98 80 214;    /* violet */
-  --s8: 227 73 72;    /* red */
+  --brand: 220 38 38;           /* #DC2626 primary red */
+  --brand-hover: 185 28 28;     /* #B91C1C deep crimson hover */
+  --brand-soft: 254 226 226;    /* #FEE2E2 soft red badge fill */
 
-  /* Status — fixed, reserved for state (good/warning/serious/critical) */
-  --good: 12 163 12;
-  --warning: 250 178 25;
-  --serious: 236 131 90;
-  --critical: 208 59 59;
+  /* Chart & status tokens — red-first palette with clear semantic status */
+  --s1: 220 38 38;              /* Primary red */
+  --s2: 244 63 94;              /* Rose */
+  --s3: 22 163 74;              /* Emerald (success / local) */
+  --s4: 217 119 6;              /* Amber (warning / canonical) */
+  --s5: 225 29 72;              /* Crimson */
+  --s6: 22 163 74;              /* Success green */
+  --s7: 159 18 57;              /* Deep burgundy */
+  --s8: 185 28 28;              /* Critical / duplicate red */
 
   color-scheme: light;
 }
 
 .dark {
-  --page: 13 13 13;
-  --surface-1: 26 26 25;
-  --surface-2: 35 35 33;
+  --page: 14 12 13;             /* #0E0C0D deep charcoal */
+  --surface-1: 24 21 22;        /* #181516 elevated card */
+  --surface-2: 36 31 33;        /* #241F21 recessed well */
+  --surface-tint: 69 18 22;     /* #451216 subtle red tint */
 
-  --ink-1: 240 239 236;
-  --ink-2: 195 194 183;
-  --muted: 137 135 129;
-  --hairline: 44 44 42;
+  --ink-1: 250 250 250;         /* #FAFAFA crisp white ink */
+  --ink-2: 212 212 216;         /* #D4D4D8 secondary ink */
+  --muted: 161 161 170;         /* #A1A1AA muted ink */
+  --hairline: 48 42 44;         /* #302A2C subtle border */
 
-  /* Categorical series — dark steps */
-  --s1: 57 135 229;
-  --s2: 217 89 38;
-  --s3: 25 158 112;
-  --s4: 201 133 0;
-  --s5: 213 81 129;
-  --s6: 12 163 12;
-  --s7: 144 133 233;
-  --s8: 230 103 103;
+  --brand: 239 68 68;           /* #EF4444 bright red for dark mode */
+  --brand-hover: 220 38 38;     /* #DC2626 */
+  --brand-soft: 69 18 22;       /* #451216 */
+
+  --s1: 239 68 68;
+  --s2: 251 113 133;
+  --s3: 34 197 94;
+  --s4: 245 158 11;
+  --s5: 244 63 94;
+  --s6: 34 197 94;
+  --s7: 225 29 72;
+  --s8: 248 113 113;
 
   color-scheme: dark;
 }
@@ -67,29 +69,86 @@ body,
 }
 
 body {
-  @apply bg-page text-ink antialiased;
+  @apply bg-page text-ink antialiased selection:bg-brand/15 selection:text-brand;
 }
 
-/* Thin, recessive scrollbars that match the surface */
+/* Accessible focus rings */
+:focus-visible {
+  outline: 2px solid rgb(var(--brand));
+  outline-offset: 2px;
+}
+
+/* Thin, recessive scrollbars */
 * {
   scrollbar-width: thin;
   scrollbar-color: rgb(var(--hairline)) transparent;
 }
 
+/* Native modal dialog top-layer & scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgb(15 12 13 / 0.55);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Screen-reader only utility for live status regions */
+.sr-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Responsive table container query */
+.table-region {
+  container-type: inline-size;
+}
+
 @layer components {
   .btn-primary {
-    @apply inline-flex items-center gap-1.5 rounded-lg bg-s1 px-3 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-brand/25 bg-surface-tint px-4 py-2 text-sm font-semibold text-brand transition-colors hover:bg-brand-soft/70 disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-ghost {
-    @apply inline-flex items-center gap-1.5 rounded-lg border border-hairline px-3 py-2 text-sm font-medium text-ink-2 transition-colors hover:bg-surface-2;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-hairline bg-surface px-3.5 py-2 text-sm font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-s8 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .card {
+    @apply rounded-2xl border border-hairline bg-surface shadow-card;
+  }
+  .input-field {
+    @apply w-full rounded-xl border border-hairline bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-muted transition-colors focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/15;
   }
 }
 
-/* Indeterminate progress bar for a running job (no known total). */
+/* Indeterminate progress bar for a running job */
 @keyframes indeterminate {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(350%); }
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
 }
+
 .animate-indeterminate {
   animation: indeterminate 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-indeterminate {
+    animation: none;
+    width: 100%;
+  }
 }

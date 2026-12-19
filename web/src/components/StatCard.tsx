@@ -5,31 +5,34 @@ interface Props {
   value: string;
   sub?: ReactNode;
   icon: ReactNode;
-  accent?: "s1" | "s3" | "s4" | "s8";
+  /** Red-first accent variants */
+  tone?: "brand" | "neutral" | "good" | "critical";
 }
 
-const ACCENT: Record<NonNullable<Props["accent"]>, string> = {
-  s1: "bg-s1/12 text-s1",
-  s3: "bg-s3/12 text-s3",
-  s4: "bg-s4/15 text-s4",
-  s8: "bg-s8/12 text-s8",
+const TONE_ICON: Record<NonNullable<Props["tone"]>, string> = {
+  brand: "bg-surface-tint text-brand border-brand/15",
+  neutral: "bg-surface-2 text-ink-2 border-hairline",
+  good: "bg-s6/10 text-s6 border-s6/20",
+  critical: "bg-brand text-white border-brand",
 };
 
-export function StatCard({ label, value, sub, icon, accent = "s1" }: Props) {
+export function StatCard({ label, value, sub, icon, tone = "brand" }: Props) {
   return (
-    <div className="rounded-xl border border-hairline bg-surface p-4">
+    <div className="card p-5 transition-shadow hover:shadow-elevated">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-[13px] font-medium text-muted">{label}</div>
-          <div className="mt-1 truncate text-[26px] font-semibold tracking-tight text-ink tabular-nums">
+          <div className="text-xs font-semibold uppercase tracking-wider text-muted">{label}</div>
+          <div className="mt-2 truncate text-2xl font-bold tracking-tight text-ink tabular-nums sm:text-[28px]">
             {value}
           </div>
         </div>
-        <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${ACCENT[accent]}`}>
+        <span
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${TONE_ICON[tone]}`}
+        >
           {icon}
         </span>
       </div>
-      {sub && <div className="mt-2 text-xs text-muted">{sub}</div>}
+      {sub && <div className="mt-2.5 text-xs text-muted">{sub}</div>}
     </div>
   );
 }

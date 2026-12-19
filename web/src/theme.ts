@@ -10,9 +10,7 @@ function detect(): Theme {
   } catch {
     /* storage unavailable */
   }
-  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
-    return "dark";
-  }
+  // Default to crisp red & white light mode unless the user explicitly switches.
   return "light";
 }
 
@@ -29,7 +27,6 @@ export function initTheme() {
 export function useTheme() {
   const [theme, setTheme] = useState<Theme>(detect);
 
-  // Keep the class in sync (covers external changes / first mount).
   useEffect(() => {
     applyTheme(theme);
     try {
@@ -42,7 +39,6 @@ export function useTheme() {
   const toggle = useCallback(() => {
     setTheme((t) => {
       const next: Theme = t === "dark" ? "light" : "dark";
-      // Apply synchronously so the very next render reads fresh CSS vars.
       applyTheme(next);
       return next;
     });

@@ -3,26 +3,36 @@ import { api, getJobToken, setJobToken, type Job } from "../api";
 import { useAsync } from "../useAsync";
 import { useJobPolling } from "../useJobPolling";
 import { ChartCard } from "../components/ChartCard";
-import { IconDedupe, IconKey, IconPlay, IconSpinner } from "../icons";
+import {
+  IconCheck,
+  IconDedupe,
+  IconKey,
+  IconLock,
+  IconPlay,
+  IconScan,
+  IconSpinner,
+  IconUnlock,
+} from "../icons";
 
 type Kind = "scan" | "dedupe";
 
 function StatusBadge({ status }: { status: Job["status"] }) {
   const map: Record<Job["status"], string> = {
     pending: "bg-surface-2 text-muted",
-    running: "bg-s1/10 text-s1",
+    running: "bg-surface-tint text-brand",
     completed: "bg-s6/10 text-s6",
-    failed: "bg-s8/10 text-s8",
+    failed: "bg-brand text-white",
   };
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${map[status]}`}>
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${map[status]}`}
+    >
       {status === "running" && <IconSpinner width={12} height={12} />}
       {status}
     </span>
   );
 }
 
-/** Final numbers for a completed job, keyed by kind. */
 function ResultSummary({ job }: { job: Job }) {
   const r = job.result;
   if (!r) return null;
@@ -39,13 +49,17 @@ function ResultSummary({ job }: { job: Job }) {
       ["Files in duplicates", r.files_in_duplicates],
     ];
   }
-  if (r.dry_run) rows.push(["Mode", "dry run"]);
+  if (r.dry_run) rows.push(["Mode", "Dry run (no writes)"]);
+
   return (
-    <dl className="grid grid-cols-1 gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2">
+    <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
       {rows.map(([k, v]) => (
-        <div key={k} className="flex items-center justify-between gap-2 border-b border-hairline/60 pb-1">
+        <div
+          key={k}
+          className="flex items-center justify-between gap-2 border-b border-hairline/70 pb-1.5"
+        >
           <dt className="text-muted">{k}</dt>
-          <dd className="font-medium tabular-nums text-ink">{String(v)}</dd>
+          <dd className="font-semibold tabular-nums text-ink">{String(v)}</dd>
         </div>
       ))}
     </dl>
@@ -54,7 +68,9 @@ function ResultSummary({ job }: { job: Job }) {
 
 export function Operations() {
   const [token, setToken] = useState(getJobToken());
+  const [savedToken, setSavedToken] = useState(getJobToken());
   const [showToken, setShowToken] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
 
   const [scanTarget, setScanTarget] = useState("");
   const [scanDryRun, setScanDryRun] = useState(false);
@@ -67,7 +83,6 @@ export function Operations() {
   const activeJob = useJobPolling(activeJobId);
   const recent = useAsync(() => api.jobs(10), []);
 
-  // Refresh the history list once the active job settles.
   useEffect(() => {
     if (activeJob && (activeJob.status === "completed" || activeJob.status === "failed")) {
       recent.refresh();
@@ -75,14 +90,21 @@ export function Operations() {
   }, [activeJob?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function saveToken() {
-    setJobToken(token.trim());
+    const trimmed = token.trim();
+    setJobToken(trimmed);
+    setSavedToken(trimmed);
+    setJustSaved(true);
+    setTimeout(() => setJustSaved(false), 1800);
   }
 
   async function start(kind: Kind, target: string, dryRun: boolean) {
     setStartError(null);
     setStarting(true);
     try {
-      const res = await api.startJob(kind, { target: target.trim() || undefined, dry_run: dryRun });
+      const res = await api.startJob(kind, {
+        target: target.trim() || undefined,
+        dry_run: dryRun,
+      });
       setActiveJobId(res.id);
     } catch (e) {
       setStartError(e instanceof Error ? e.message : "Failed to start job");
@@ -92,97 +114,181 @@ export function Operations() {
   }
 
   const busy = starting || activeJob?.status === "running" || activeJob?.status === "pending";
+  const isUnlocked = Boolean(savedToken);
 
   return (
-    <div className="space-y-4">
-      {/* Token */}
-      <ChartCard title="API token" subtitle="Required to start jobs. Stored only in this browser; the server gate is fail-closed.">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-bold tracking-tight text-ink">Operations</h2>
+        <p className="text-sm text-muted">
+          Trigger index scans, run duplicate detection, and monitor live job progress.
+        </p>
+      </div>
+
+      {/* API Token */}
+      <ChartCard
+        title="API Authentication"
+        subtitle="Mutating operations require MEDIAHUB_API_TOKEN. Stored only in this browser."
+        action={
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
+              isUnlocked ? "bg-s6/10 text-s6" : "bg-surface-2 text-muted"
+            }`}
+          >
+            {isUnlocked ? <IconUnlock width={13} height={13} /> : <IconLock width={13} height={13} />}
+            {isUnlocked ? "Token configured" : "Read-only"}
+          </span>
+        }
+      >
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
           <div className="relative flex-1">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted">
+            <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted">
               <IconKey width={16} height={16} />
             </span>
             <input
               type={showToken ? "text" : "password"}
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              placeholder="MEDIAHUB_API_TOKEN"
-              className="w-full rounded-lg border border-hairline bg-surface-2/40 py-2 pl-9 pr-16 text-sm text-ink outline-none focus:border-s1"
+              placeholder="Enter MEDIAHUB_API_TOKEN…"
+              aria-label="API bearer token"
+              className="input-field pl-10 pr-16"
             />
             <button
               type="button"
               onClick={() => setShowToken((v) => !v)}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-2 py-0.5 text-xs font-medium text-muted hover:text-ink"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg px-2 py-1 text-xs font-semibold text-muted hover:bg-surface-2 hover:text-ink"
             >
               {showToken ? "Hide" : "Show"}
             </button>
           </div>
-          <button onClick={saveToken} className="btn-primary">Save</button>
+          <button type="button" onClick={saveToken} className="btn-primary shrink-0">
+            {justSaved ? (
+              <>
+                <IconCheck width={16} height={16} /> Saved
+              </>
+            ) : (
+              "Save token"
+            )}
+          </button>
         </div>
       </ChartCard>
 
-      {/* Triggers */}
+      {/* Action cards */}
       <div className="grid gap-4 lg:grid-cols-2">
-        {/* Scan */}
-        <ChartCard title="Scan" subtitle="Index files from the configured source (local or SMB).">
-          <div className="space-y-3">
-            <label className="block text-xs font-medium text-muted">
-              Target path (optional)
+        <ChartCard
+          title="Scan Media"
+          subtitle="Index new or modified files from your configured local or SMB source."
+          action={
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-surface-tint text-brand">
+              <IconScan width={18} height={18} />
+            </span>
+          }
+        >
+          <div className="space-y-4">
+            <label className="block text-xs font-semibold text-ink-2">
+              Target path override (optional)
               <input
                 value={scanTarget}
                 onChange={(e) => setScanTarget(e.target.value)}
-                placeholder="Default: configured source"
-                className="mt-1 w-full rounded-lg border border-hairline bg-surface-2/40 px-3 py-2 text-sm text-ink outline-none focus:border-s1"
+                placeholder="Leave blank to use configured source"
+                className="input-field mt-1.5"
               />
             </label>
-            <label className="flex items-center gap-2 text-sm text-ink-2">
-              <input type="checkbox" checked={scanDryRun} onChange={(e) => setScanDryRun(e.target.checked)} className="accent-s1" />
-              Dry run (no writes)
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm text-ink-2">
+              <input
+                type="checkbox"
+                checked={scanDryRun}
+                onChange={(e) => setScanDryRun(e.target.checked)}
+                className="h-4 w-4 rounded border-hairline accent-brand"
+              />
+              Dry run (preview changes without writing to the index)
             </label>
-            <button onClick={() => start("scan", scanTarget, scanDryRun)} disabled={busy} className="btn-primary w-full justify-center disabled:opacity-50">
+            <button
+              type="button"
+              onClick={() => start("scan", scanTarget, scanDryRun)}
+              disabled={busy}
+              className="btn-primary w-full"
+            >
               <IconPlay width={16} height={16} /> Run scan
             </button>
           </div>
         </ChartCard>
 
-        {/* Dedupe */}
-        <ChartCard title="Dedupe" subtitle="Find duplicates by size, partial hash, then full SHA-256.">
-          <div className="space-y-3">
-            <label className="flex items-center gap-2 text-sm text-ink-2">
-              <input type="checkbox" checked={dedupeDryRun} onChange={(e) => setDedupeDryRun(e.target.checked)} className="accent-s1" />
-              Dry run (report only, no flags)
-            </label>
-            <button onClick={() => start("dedupe", "", dedupeDryRun)} disabled={busy} className="btn-primary w-full justify-center disabled:opacity-50">
+        <ChartCard
+          title="Detect Duplicates"
+          subtitle="Compare file sizes, partial hashes, and full SHA-256 checksums."
+          action={
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-surface-tint text-brand">
+              <IconDedupe width={18} height={18} />
+            </span>
+          }
+        >
+          <div className="flex h-full flex-col justify-between space-y-4">
+            <div className="space-y-3">
+              <p className="text-xs leading-relaxed text-muted">
+                Deduplication never deletes files automatically. It marks duplicate copies in the
+                index so you can review and remove them safely.
+              </p>
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm text-ink-2">
+                <input
+                  type="checkbox"
+                  checked={dedupeDryRun}
+                  onChange={(e) => setDedupeDryRun(e.target.checked)}
+                  className="h-4 w-4 rounded border-hairline accent-brand"
+                />
+                Dry run (report groups without updating flags)
+              </label>
+            </div>
+            <button
+              type="button"
+              onClick={() => start("dedupe", "", dedupeDryRun)}
+              disabled={busy}
+              className="btn-primary w-full"
+            >
               <IconDedupe width={16} height={16} /> Run dedupe
             </button>
           </div>
         </ChartCard>
       </div>
 
-      {startError && <div className="rounded-xl border border-s8/30 bg-s8/5 p-4 text-sm text-s8">{startError}</div>}
+      {startError && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-brand/30 bg-surface-tint p-4 text-sm font-medium text-brand"
+        >
+          {startError}
+        </div>
+      )}
 
-      {/* Live job */}
-      <ChartCard title="Current job" subtitle={activeJob ? `#${activeJob.id.slice(0, 8)}` : "No job started yet"}>
+      {/* Live job progress */}
+      <ChartCard
+        title="Current Job"
+        subtitle={activeJob ? `Job #${activeJob.id.slice(0, 8)}` : "No active job"}
+      >
         {!activeJob ? (
-          <p className="text-sm text-muted">Start a scan or dedupe above to see live progress here.</p>
+          <p className="text-sm text-muted">
+            Start a scan or duplicate check above to watch live progress here.
+          </p>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-medium capitalize text-ink">{activeJob.kind}</span>
+              <span className="text-sm font-bold capitalize text-ink">{activeJob.kind}</span>
               <StatusBadge status={activeJob.status} />
             </div>
 
             {(activeJob.status === "running" || activeJob.status === "pending") && (
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-muted">
-                  <span>{activeJob.stage || "starting…"}</span>
-                  <span className="tabular-nums">{activeJob.files_processed.toLocaleString()} processed</span>
+                  <span className="font-medium capitalize">{activeJob.stage || "starting…"}</span>
+                  <span className="font-semibold tabular-nums text-ink">
+                    {activeJob.files_processed.toLocaleString()} processed
+                  </span>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
-                  <div className="animate-indeterminate h-full w-1/3 rounded-full bg-s1" />
+                <div className="h-2 w-full overflow-hidden rounded-full bg-surface-2">
+                  <div className="animate-indeterminate h-full w-1/3 rounded-full bg-brand" />
                 </div>
                 {activeJob.current && (
-                  <p className="truncate text-xs text-muted" title={activeJob.current}>
+                  <p className="truncate font-mono text-xs text-muted" title={activeJob.current}>
                     {activeJob.current}
                   </p>
                 )}
@@ -191,26 +297,33 @@ export function Operations() {
 
             {activeJob.status === "completed" && <ResultSummary job={activeJob} />}
             {activeJob.status === "failed" && (
-              <div className="rounded-lg border border-s8/30 bg-s8/5 p-3 text-sm text-s8">{activeJob.error ?? "Unknown error"}</div>
+              <div className="rounded-xl border border-brand/30 bg-surface-tint p-3.5 text-sm font-medium text-brand">
+                {activeJob.error ?? "Unknown error"}
+              </div>
             )}
           </div>
         )}
       </ChartCard>
 
       {/* Recent jobs */}
-      <ChartCard title="Recent jobs" subtitle={`${recent.data?.items.length ?? 0} most recent`}>
+      <ChartCard
+        title="Recent Jobs"
+        subtitle={`${recent.data?.items.length ?? 0} most recent executions`}
+      >
         {recent.error ? (
-          <p className="text-sm text-s8">{recent.error}</p>
+          <p className="text-sm text-brand">{recent.error}</p>
         ) : !recent.data || recent.data.items.length === 0 ? (
-          <p className="text-sm text-muted">No jobs yet.</p>
+          <p className="text-sm text-muted">No jobs recorded yet.</p>
         ) : (
-          <ul className="divide-y divide-hairline/60">
+          <ul className="divide-y divide-hairline/70">
             {recent.data.items.map((j) => (
-              <li key={j.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+              <li key={j.id} className="flex items-center justify-between gap-3 py-3 text-sm">
                 <div className="min-w-0">
-                  <span className="font-medium capitalize text-ink">{j.kind}</span>
-                  <span className="ml-2 text-xs text-muted">#{j.id.slice(0, 8)}</span>
-                  {j.status === "running" && j.current && <p className="truncate text-xs text-muted">{j.current}</p>}
+                  <span className="font-semibold capitalize text-ink">{j.kind}</span>
+                  <span className="ml-2 font-mono text-xs text-muted">#{j.id.slice(0, 8)}</span>
+                  {j.status === "running" && j.current && (
+                    <p className="mt-0.5 truncate font-mono text-xs text-muted">{j.current}</p>
+                  )}
                 </div>
                 <StatusBadge status={j.status} />
               </li>

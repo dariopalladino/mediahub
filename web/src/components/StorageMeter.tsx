@@ -6,7 +6,7 @@ interface Props {
   duplicateSize: number;
 }
 
-/** Part-to-whole meter: how much of the indexed storage is duplicated. */
+/** Part-to-whole storage meter: unique vs recoverable duplicate bytes. */
 export function StorageMeter({ totalSize, duplicateSize }: Props) {
   const c = useChartColors();
   const pct = totalSize > 0 ? Math.min(100, (duplicateSize / totalSize) * 100) : 0;
@@ -14,31 +14,38 @@ export function StorageMeter({ totalSize, duplicateSize }: Props) {
 
   return (
     <div>
-      {/* Single stacked bar: unique (s1) + duplicate (s8), 2px surface gap */}
-      <div className="flex h-4 w-full overflow-hidden rounded-full bg-surface-2">
-        <div className="h-full" style={{ width: `${100 - pct}%`, background: c.s1 }} />
+      <div className="flex h-3.5 w-full overflow-hidden rounded-full bg-surface-2">
+        <div
+          className="h-full transition-all"
+          style={{ width: `${100 - pct}%`, background: c.ink2, opacity: 0.25 }}
+        />
         {pct > 0 && <div className="h-full w-[2px] bg-surface" />}
-        {pct > 0 && <div className="h-full" style={{ width: `${pct}%`, background: c.s8 }} />}
+        {pct > 0 && (
+          <div className="h-full transition-all" style={{ width: `${pct}%`, background: c.s1 }} />
+        )}
       </div>
 
-      <div className="mt-3 space-y-2">
-        <LegendRow color={c.s1} label="Unique" value={formatBytes(unique)} />
-        <LegendRow color={c.s8} label="Duplicates" value={formatBytes(duplicateSize)} />
+      <div className="mt-4 space-y-2.5">
+        <div className="flex items-center gap-2.5 text-sm">
+          <span className="h-3 w-3 rounded-[4px] bg-ink-2/25" />
+          <span className="text-ink-2">Unique content</span>
+          <span className="ml-auto font-semibold tabular-nums text-ink">{formatBytes(unique)}</span>
+        </div>
+        <div className="flex items-center gap-2.5 text-sm">
+          <span className="h-3 w-3 rounded-[4px] bg-brand" />
+          <span className="text-ink-2">Duplicate copies</span>
+          <span className="ml-auto font-semibold tabular-nums text-brand">
+            {formatBytes(duplicateSize)}
+          </span>
+        </div>
       </div>
 
       <p className="mt-3 text-xs text-muted">
-        {formatNumber(Math.round(pct * 10) / 10)}% of indexed storage is duplicated
+        <span className="font-semibold text-ink">
+          {formatNumber(Math.round(pct * 10) / 10)}%
+        </span>{" "}
+        of indexed storage is duplicated
       </p>
-    </div>
-  );
-}
-
-function LegendRow({ color, label, value }: { color: string; label: string; value: string }) {
-  return (
-    <div className="flex items-center gap-2 text-sm">
-      <span className="h-3 w-3 rounded-[3px]" style={{ background: color }} />
-      <span className="text-ink-2">{label}</span>
-      <span className="ml-auto font-medium tabular-nums text-ink">{value}</span>
     </div>
   );
 }

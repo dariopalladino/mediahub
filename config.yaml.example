@@ -35,3 +35,20 @@ backup:
     - "*.tmp"
     - ".DS_Store"
   state_file: ./backup_state.json   # Local sync-state cache (never stored at destination)
+
+# Semantic Knowledge Engine: analyses indexed media into knowledge records
+# (title, summary, topics, entities) and embeddings for semantic search.
+# Local-first: content is sent only to base_url, which must be local unless you
+# explicitly authorize a remote endpoint (ADR-002). Drive it with:
+#   mediactl knowledge run [--job NAME] [--extensions a,b] [--dirs x,y]
+#   mediactl knowledge status
+#   mediactl knowledge list [--limit N]
+semantic:
+  enabled: false           # Independent module; disabled by default. `knowledge run` errors until true
+  base_url: http://localhost:11434   # Ollama or any OpenAI-compatible endpoint
+  llm_model: qwen2.5       # Required when enabled (e.g. "qwen2.5")
+  vision_model: ""         # empty = no image description
+  embedding_model: nomic-embed-text  # Required when enabled (e.g. "nomic-embed-text")
+  transcription_model: ""  # empty = no audio transcription (e.g. a Whisper server model id)
+  embedding_dimension: 384 # Must match the embedding model's output dimension (check your model)
+  remote_authorized: false # ADR-002 gate: must be true if base_url is not localhost/127.0.0.1/LAN

@@ -90,6 +90,24 @@ class SidecarsConfig:
 
 
 @dataclass
+class SemanticConfig:
+    """Semantic Knowledge Engine. Disabled unless explicitly enabled."""
+
+    enabled: bool = False
+    base_url: str = "http://localhost:11434"  # Ollama / any OpenAI-compatible endpoint
+    api_key: str = ""            # API key for the semantic server
+    ca_bundle: str = ""          # optional CA bundle for HTTPS semantic servers
+    llm_model: str = ""          # e.g. "qwen2.5"
+    vision_model: str = ""       # empty = no image description
+    embedding_model: str = ""    # e.g. "nomic-embed-text"
+    transcription_model: str = ""  # empty = no audio transcription
+    embedding_dimension: int = 384
+    remote_authorized: bool = False  # ADR-002 gate for non-local base_url
+    top_k: int = 10                    # phase-03: max candidates retrieved per record
+    similarity_threshold: float = 0.5  # phase-03: min cosine similarity to keep a candidate
+
+
+@dataclass
 class Config:
     smb: SMBConfig = field(default_factory=SMBConfig)
     local: LocalConfig = field(default_factory=LocalConfig)
@@ -98,6 +116,7 @@ class Config:
     moc: MOCConfig = field(default_factory=MOCConfig)
     backup: BackupConfig = field(default_factory=BackupConfig)
     sidecars: SidecarsConfig = field(default_factory=SidecarsConfig)
+    semantic: SemanticConfig = field(default_factory=SemanticConfig)
 
     @property
     def db_path(self) -> Path:
@@ -183,6 +202,7 @@ def load_config(config_path: Path) -> Config:
     moc_raw = raw.get("moc", {}) or {}
     backup_raw = raw.get("backup", {}) or {}
     sidecars_raw = raw.get("sidecars", {}) or {}
+    semantic_raw = raw.get("semantic", {}) or {}
 
     cfg = Config(
         smb=SMBConfig(
@@ -211,6 +231,23 @@ def load_config(config_path: Path) -> Config:
         sidecars=SidecarsConfig(
             enabled=sidecars_raw.get("enabled", False),
             output_dir=sidecars_raw.get("output_dir", ""),
+        ),
+        semantic=SemanticConfig(
+            enabled=semantic_raw.get("enabled", False),
+            base_url=semantic_raw.get("base_url", "http://localhost:11434"),
+            api_key=semantic_raw.get("api_key", ""),
+            ca_bundle=semantic_raw.get("ca_bundle", ""),
+            llm_model=semantic_raw.get("llm_model", ""),
+            vision_model=semantic_raw.get("vision_model", ""),
+            embedding_model=semantic_raw.get("embedding_model", ""),
+            transcription_model=semantic_raw.get("transcription_model", ""),
+            embedding_dimension=semantic_raw.get(
+                "embedding_dimension",
+                semantic_raw.get("dimension", 384),
+            ),
+            remote_authorized=semantic_raw.get("remote_authorized", False),
+            top_k=semantic_raw.get("top_k", 10),
+            similarity_threshold=semantic_raw.get("similarity_threshold", 0.5),
         ),
     )
 

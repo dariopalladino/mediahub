@@ -82,11 +82,17 @@ def _migrate_missing_columns(engine) -> None:
                     log.info("database.backfilled_column", table=table.name, column=column.name)
 
 
-def init_db(db_path: Path) -> None:
+def init_db(db_path: Path, embedding_dimension: int | None = None) -> None:
     """Initialise SQLite engine, create missing tables, and add missing columns
     to existing tables.
 
     Safe to call multiple times; schema created/migrated only if absent.
+
+    If ``embedding_dimension`` is provided, the sqlite-vec virtual table
+    (``vec_knowledge``) for knowledge embeddings is also created/verified. It is
+    optional because the dimension depends on the configured embedding model,
+    which is not always known at DB-init time; callers that know it (e.g. the
+    CLI/webapp startup) pass it so the vec table is ready before first use.
     """
     global _engine  # noqa: PLW0603
 
@@ -103,9 +109,16 @@ def init_db(db_path: Path) -> None:
     # Import models before create_all so SQLModel metadata is fully populated.
     # Without this, table creation can miss models that have not been imported yet.
     from mediactl.db import models  # noqa: F401
+    from mediactl.semantic import models as _semantic_models  # noqa: F401
 
     SQLModel.metadata.create_all(_engine)
     _migrate_missing_columns(_engine)
+
+    if embedding_dimension is not None:
+        from mediactl.semantic.models import ensure_vec_table
+
+        ensure_vec_table(_engine, embedding_dimension)
+
     log.info("database.initialised", path=str(db_path))
 
 

@@ -53,7 +53,13 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from mediactl import query
+from mediactl.config import Config
 from mediactl.db.session import get_readonly_session
+from mediactl.semantic import query as kquery
+from mediactl.semantic.models import VecDimensionMismatch
+from mediactl.semantic.providers import ConfigError, build_providers
+from mediactl.semantic.providers.base import EmbeddingModel, ProviderError
+from mediactl.semantic.search import semantic_search as _vec_search
 
 DEFAULT_FIND_LIMIT = 20
 DEFAULT_LIST_LIMIT = 100
@@ -68,6 +74,15 @@ READ_ONLY = ToolAnnotations(
 
 # Set once by main() before mcp.run(); a single mediactl index per server process.
 _db_path: Path | None = None
+
+# The loaded Config, set by main() when the config file loads. Needed to build
+# model providers for mediahub_semantic_search (ADR-002 remote gate). None when
+# the db path came from --db-path / $MEDIACTL_DB_PATH (no config file loaded).
+_cfg: Config | None = None
+
+# Test seam: when set, mediahub_semantic_search uses this embedding model
+# instead of building providers from _cfg (tests inject a constant-vector fake).
+_embedding_override: EmbeddingModel | None = None
 
 
 def _get_db_path() -> Path:
@@ -213,7 +228,172 @@ def mediahub_stats() -> str:
     )
 
 
+@mcp.tool(name="mediahub_semantic_search", annotations=READ_ONLY)
+def mediahub_semantic_search(
+    query_text: Annotated[
+        str,
+        Field(description="Natural-language question or description to search the knowledge base for.", min_length=1, max_length=300),
+    ],
+    limit: Annotated[int, Field(description="Maximum results to return.", ge=1, le=MAX_LIMIT)] = 10,
+) -> str:
+    """Semantic (embedding-based) search over the knowledge base.
+
+    Embeds the query text and retrieves the most similar knowledge records
+    (sqlite-vec KNN, cosine similarity). Use this for meaning-based questions
+    ("what do I know about the launch") rather than exact filename/topic
+    matches. Requires the semantic module to be enabled and configured in
+    config.yaml; returns {"error": str} when it is not.
+
+    Returns:
+        JSON: {"query": str, "count": int, "results": [{knowledge_id, title,
+        similarity}, ...]} sorted by similarity descending. Empty "results" if
+        nothing was retrieved (or the knowledge base has no embeddings yet).
+    """
+    if _embedding_override is not None:
+        embedding = _embedding_override
+    else:
+        try:
+            if _cfg is None:
+                raise ConfigError(
+                    "no config loaded (db path came from --db-path/$MEDIACTL_DB_PATH); "
+                    "start mediahub-mcp with --config so the semantic module can be configured"
+                )
+            embedding = build_providers(_cfg).embedding
+        except ConfigError as exc:
+            return _error(f"Semantic search unavailable: {exc}")
+
+    # Second guard: the provider builds fine but can still fail at call time —
+    # ProviderError when the local model backend is down (Ollama restarted,
+    # model not pulled, connection refused), or VecDimensionMismatch when the
+    # configured embedding dimension differs from what vec_knowledge stores.
+    # Both must surface as a clean JSON error, never an exception out of the tool.
+    try:
+        vector = embedding.embed([query_text])[0]
+        with get_readonly_session(_get_db_path()) as session:
+            candidates = _vec_search(session, vector, top_k=limit)
+            results = []
+            for cand in candidates:
+                rec = kquery.get_knowledge_record(session, cand.knowledge_id)
+                results.append({
+                    "knowledge_id": cand.knowledge_id,
+                    "title": rec["title"] if rec is not None else None,
+                    "similarity": cand.similarity,
+                })
+    except (ProviderError, VecDimensionMismatch) as exc:
+        return _error(f"Semantic search failed: {exc}")
+    return json.dumps({"query": query_text, "count": len(results), "results": results}, indent=2)
+
+
+@mcp.tool(name="mediahub_get_knowledge_record", annotations=READ_ONLY)
+def mediahub_get_knowledge_record(
+    knowledge_id: Annotated[
+        str, Field(description="Stable knowledge id (e.g. from a semantic_search or find_by_topic result).", min_length=1)
+    ],
+) -> str:
+    """Full detail for one knowledge record: title, description, summary,
+    topics, entities, dates, locations, and the files it was derived from.
+
+    Returns:
+        JSON record on success (check for a "knowledge_id" key), or
+        {"error": str} if no record has that id.
+    """
+    with get_readonly_session(_get_db_path()) as session:
+        rec = kquery.get_knowledge_record(session, knowledge_id)
+    if rec is None:
+        return _error("No such knowledge record")
+    return json.dumps(rec, indent=2)
+
+
+@mcp.tool(name="mediahub_get_related_files", annotations=READ_ONLY)
+def mediahub_get_related_files(
+    knowledge_id: Annotated[
+        str, Field(description="Stable knowledge id of the record to find related records for.", min_length=1)
+    ],
+) -> str:
+    """Knowledge records related to the given record (via confirmed
+    relationships, in either direction), each with its linked files.
+
+    Returns:
+        JSON list of {knowledge_id, title, type, confidence, files}. Empty
+        list if the record is unknown or has no relationships.
+    """
+    with get_readonly_session(_get_db_path()) as session:
+        related = kquery.get_related_files(session, knowledge_id)
+    return json.dumps(related, indent=2)
+
+
+@mcp.tool(name="mediahub_find_by_entity", annotations=READ_ONLY)
+def mediahub_find_by_entity(
+    name: Annotated[str, Field(description="Entity name to look up (case-insensitive).", min_length=1)],
+    limit: Annotated[int, Field(description="Maximum results to return.", ge=1, le=MAX_LIMIT)] = 50,
+) -> str:
+    """Find knowledge records linked to a named entity (person, place, event,
+    ...), e.g. "what do I know about Alice". Case-insensitive on the name.
+
+    Returns:
+        JSON list of {knowledge_id, title, summary}. Empty list if no entity
+        by that name is known or it has no linked records.
+    """
+    with get_readonly_session(_get_db_path()) as session:
+        found = kquery.find_by_entity(session, name, limit=limit)
+    return json.dumps(found, indent=2)
+
+
+@mcp.tool(name="mediahub_find_by_topic", annotations=READ_ONLY)
+def mediahub_find_by_topic(
+    topic: Annotated[str, Field(description="Exact topic string to match (whole element, not substring).", min_length=1)],
+    limit: Annotated[int, Field(description="Maximum results to return.", ge=1, le=MAX_LIMIT)] = 50,
+) -> str:
+    """Find knowledge records tagged with an exact topic (whole-element match —
+    "la" does NOT match the topic "launch").
+
+    Returns:
+        JSON list of {knowledge_id, title, summary}. Empty list if no record
+        carries that topic.
+    """
+    with get_readonly_session(_get_db_path()) as session:
+        found = kquery.find_by_topic(session, topic, limit=limit)
+    return json.dumps(found, indent=2)
+
+
+@mcp.tool(name="mediahub_traverse_knowledge_graph", annotations=READ_ONLY)
+def mediahub_traverse_knowledge_graph(
+    knowledge_id: Annotated[
+        str, Field(description="Stable knowledge id to start the traversal from.", min_length=1)
+    ],
+    depth: Annotated[int, Field(description="Maximum hops from the start record.", ge=1, le=5)] = 1,
+) -> str:
+    """Bounded graph traversal from a knowledge record over its relationship
+    edges (either direction), e.g. "what is connected to this document".
+
+    Returns:
+        JSON: {"nodes": [{knowledge_id, title}], "edges": [{source, target,
+        type, confidence}]}. The start record is included in "nodes" when it
+        exists; both lists are empty for an unknown start id.
+    """
+    with get_readonly_session(_get_db_path()) as session:
+        graph = kquery.traverse_knowledge_graph(session, knowledge_id, depth=depth)
+    return json.dumps(graph, indent=2)
+
+
+@mcp.tool(name="mediahub_get_knowledge_stats", annotations=READ_ONLY)
+def mediahub_get_knowledge_stats() -> str:
+    """Summary statistics for the semantic knowledge base: record counts
+    (total/active/stale), entity count, relationship count, and distinct topic
+    count.
+
+    Returns:
+        JSON: {"records": int, "active_records": int, "stale_records": int,
+        "entities": int, "relationships": int, "topics": int}
+    """
+    with get_readonly_session(_get_db_path()) as session:
+        stats = kquery.knowledge_stats(session)
+    return json.dumps(stats, indent=2)
+
+
 def _resolve_db_path(args: argparse.Namespace) -> Path:
+    global _cfg  # noqa: PLW0603
+
     if args.db_path:
         return Path(args.db_path)
 
@@ -228,6 +408,10 @@ def _resolve_db_path(args: argparse.Namespace) -> Path:
     except ConfigError as exc:
         print(f"Config error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    # Keep the loaded Config for tools that need it (mediahub_semantic_search
+    # builds model providers from it). Only set when a config file actually
+    # loaded — --db-path / $MEDIACTL_DB_PATH leave _cfg as None.
+    _cfg = cfg
     return cfg.db_path
 
 

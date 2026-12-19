@@ -23,6 +23,7 @@ Commands:
     stats       Show index statistics
     find        Search indexed files by keyword
     backup      Incrementally back up a local folder to a local/SMB destination
+    knowledge   Semantic Knowledge Engine (run / status / list)
 """
 from __future__ import annotations
 
@@ -73,7 +74,27 @@ def _load_config_or_exit(config_path: Path):
 def _init_db_from_config(cfg) -> None:
     from mediactl.db.session import init_db
 
-    init_db(cfg.db_path)
+    # Thread the embedding dimension into init_db so the vec_knowledge table is
+    # created in production, not only in tests. Only when semantic is enabled: a
+    # non-semantic deployment must neither require sqlite-vec nor create the table.
+    dimension = cfg.semantic.embedding_dimension if cfg.semantic.enabled else None
+    init_db(cfg.db_path, embedding_dimension=dimension)
+
+
+def _reconcile_semantic() -> None:
+    """Recover semantic state left by a prior crash on the CLI's own surface.
+
+    A run killed mid-flight (SIGKILL, an older build without crash handling) can
+    leave a run stuck 'running' and assets stuck 'processing'. Reconciling before
+    starting a new run clears that state so `start_run` does not spuriously raise
+    SemanticJobAlreadyRunning. Mirrors the webapp lifespan reconcile; idempotent,
+    a no-op when nothing is stuck.
+    """
+    from mediactl.db.session import get_session
+    from mediactl.semantic.jobs import reconcile_after_restart
+
+    with get_session() as session:
+        reconcile_after_restart(session)
 
 
 def _resolve_smb_credentials(
@@ -544,6 +565,219 @@ def serve(
     else:
         console.print("  [yellow]No SMB host configured — remote file previews will be refused.[/yellow]")
     uvicorn.run(app, host=host, port=port, reload=reload)
+
+
+# --------------------------------------------------------------------------- #
+# knowledge sub-app: Semantic Knowledge Engine (run / status / list)          #
+# --------------------------------------------------------------------------- #
+
+knowledge_app = typer.Typer(
+    name="knowledge",
+    help="Semantic Knowledge Engine: process media into knowledge records.",
+    no_args_is_help=True,
+)
+
+
+def _build_filters(extensions: str | None, dirs: str | None) -> dict | None:
+    """Build a pipeline filters dict from comma-separated CLI flags.
+
+    Returns None when no filter is given (process everything eligible).
+    """
+    filters: dict = {}
+    if extensions:
+        exts = [e.strip().lstrip(".") for e in extensions.split(",") if e.strip()]
+        if exts:
+            filters["extensions"] = exts
+    if dirs:
+        directories = [d.strip() for d in dirs.split(",") if d.strip()]
+        if directories:
+            filters["directories"] = directories
+    return filters or None
+
+
+@knowledge_app.command(name="run")
+def knowledge_run(
+    job: str = typer.Option("manual", "--job", help="Job name (created if absent)"),
+    extensions: str | None = typer.Option(None, "--extensions", help="Comma-separated extensions (e.g. txt,pdf)"),
+    dirs: str | None = typer.Option(None, "--dirs", help="Comma-separated directory prefixes"),
+    config: Path = typer.Option(DEFAULT_CONFIG, "--config", "-c"),
+) -> None:
+    """Run the semantic pipeline over eligible files and persist knowledge records."""
+    import json
+
+    from mediactl.config import ConfigError
+
+    cfg = _load_config_or_exit(config)
+    _init_db_from_config(cfg)
+    # Recover any state a prior crashed run left behind before we start our own.
+    _reconcile_semantic()
+
+    from sqlmodel import select
+
+    from mediactl.db.session import get_session
+    from mediactl.semantic import pipeline as _pipeline_mod
+    from mediactl.semantic.jobs import (
+        SemanticJobAlreadyRunning,
+        create_job,
+        finish_run,
+        start_run,
+    )
+    from mediactl.semantic.models import SemanticJob, SemanticJobRun
+
+    # Build providers: honour the pipeline test seam first (so tests can inject
+    # fakes without a real AI server), else build from config (production path).
+    providers = _pipeline_mod._providers_override
+    if providers is None:
+        from mediactl.semantic.providers import build_providers
+
+        try:
+            providers = build_providers(cfg)
+        except ConfigError as exc:
+            console.print(f"[red]Semantic error:[/red] {exc}")
+            raise typer.Exit(1)
+
+    filters = _build_filters(extensions, dirs)
+    # Track whether the user actually supplied a scope flag. A bare run must keep
+    # the job's saved filters (run_pipeline reads them from the DB); only an
+    # explicit --extensions/--dirs refreshes the job's scope.
+    flags_passed = extensions is not None or dirs is not None
+
+    with get_session() as session:
+        existing = session.exec(select(SemanticJob).where(SemanticJob.name == job)).first()
+        if existing is None:
+            created = create_job(session, name=job, filters=filters)
+        elif flags_passed:
+            # Refresh the job's saved scope for this explicit invocation.
+            created = existing
+            created.filters_json = json.dumps(filters) if filters else None
+            session.add(created)
+            session.commit()
+        else:
+            # Bare run on an existing job: leave its saved filters untouched so
+            # the run uses the job's persisted scope, not everything eligible.
+            created = existing
+        job_id = created.id  # capture before the session closes
+
+    with get_session() as session:
+        j = session.get(SemanticJob, job_id)
+        try:
+            run = start_run(session, j)
+        except SemanticJobAlreadyRunning as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1)
+        run_id = run.id  # capture before the session closes
+
+    try:
+        result = _pipeline_mod.run_pipeline(get_session, providers, job_id=job_id)
+    except Exception as exc:  # noqa: BLE001 - any pipeline failure must not leave the run stuck
+        # Mark the run interrupted so the next `knowledge run` can start cleanly,
+        # then re-raise so the user sees the real error and a non-zero exit.
+        with get_session() as session:
+            run = session.get(SemanticJobRun, run_id)
+            finish_run(session, run, "interrupted", error=str(exc))
+        raise
+
+    # Derive the run's terminal status: all-failed -> failed, else completed.
+    total = result["processed"] + result["skipped"] + result["failed"]
+    status = "failed" if (total > 0 and result["processed"] == 0 and result["skipped"] == 0) else "completed"
+    with get_session() as session:
+        run = session.get(SemanticJobRun, run_id)
+        finish_run(session, run, status)
+
+    console.print(f"[green]Knowledge run complete.[/green] (job: {job})")
+    console.print(f"  Processed: {result['processed']}")
+    console.print(f"  Skipped:   {result['skipped']}")
+    console.print(f"  Failed:    {result['failed']}")
+
+
+@knowledge_app.command(name="status")
+def knowledge_status(
+    config: Path = typer.Option(DEFAULT_CONFIG, "--config", "-c"),
+) -> None:
+    """Show current semantic job/run state and asset-state counts."""
+    cfg = _load_config_or_exit(config)
+    _init_db_from_config(cfg)
+
+    from sqlalchemy import func
+    from sqlmodel import select
+
+    from mediactl.db.session import get_session
+    from mediactl.semantic.models import SemanticAssetState, SemanticJob, SemanticJobRun
+
+    with get_session() as session:
+        jobs = session.exec(select(SemanticJob).order_by(SemanticJob.name)).all()
+        job_rows = []
+        for j in jobs:
+            last_run = session.exec(
+                select(SemanticJobRun)
+                .where(SemanticJobRun.job_id == j.id)
+                .order_by(SemanticJobRun.started_at.desc())  # type: ignore[attr-defined]
+                .limit(1)
+            ).first()
+            job_rows.append((j, last_run))
+
+        state_counts = session.exec(
+            select(SemanticAssetState.status, func.count())
+            .group_by(SemanticAssetState.status)
+        ).all()
+
+    console.print("\n[bold]Semantic Knowledge Status[/bold]")
+    if not job_rows:
+        console.print("  No semantic jobs yet. Run `mediactl knowledge run` to create one.")
+    for j, last_run in job_rows:
+        if last_run is None:
+            console.print(f"  Job '{j.name}' ({j.trigger}): no runs yet")
+        else:
+            started = (last_run.started_at or "")[:19]
+            console.print(
+                f"  Job '{j.name}' ({j.trigger}): last run {last_run.status} at {started}"
+            )
+
+    if state_counts:
+        console.print("\n  [bold]Asset states:[/bold]")
+        for state, count in sorted(state_counts):
+            console.print(f"    {state}: {count}")
+
+
+@knowledge_app.command(name="list")
+def knowledge_list(
+    limit: int = typer.Option(20, "--limit", "-n", help="Max records to list"),
+    config: Path = typer.Option(DEFAULT_CONFIG, "--config", "-c"),
+) -> None:
+    """List recent knowledge records (id, title, status, created)."""
+    cfg = _load_config_or_exit(config)
+    _init_db_from_config(cfg)
+
+    from sqlmodel import select
+
+    from mediactl.db.session import get_session
+    from mediactl.semantic.models import KnowledgeRecord
+
+    with get_session() as session:
+        records = session.exec(
+            select(KnowledgeRecord)
+            .order_by(KnowledgeRecord.processed_at.desc())  # type: ignore[attr-defined]
+            .limit(limit)
+        ).all()
+
+    if not records:
+        console.print("[yellow]No knowledge records yet.[/yellow]")
+        return
+
+    table = Table(show_header=True)
+    table.add_column("ID", style="dim")
+    table.add_column("Title")
+    table.add_column("Status", width=8)
+    table.add_column("Created", style="dim")
+
+    for r in records:
+        title = r.title or "(untitled)"
+        table.add_row(str(r.id), title, r.status, (r.processed_at or "")[:19])
+    console.print(f"\n[green]{len(records)} knowledge record(s)[/green]\n")
+    console.print(table)
+
+
+app.add_typer(knowledge_app, name="knowledge")
 
 
 @app.callback(invoke_without_command=True)
